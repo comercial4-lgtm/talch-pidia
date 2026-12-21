@@ -69,8 +69,47 @@ function talchaDrawClientCrest(doc, clientLogo, x, y, w, h, darkHeader, borderCo
   } catch {}
 }
 
-function talchaDrawOfficialWatermark(doc, isDarkTheme = false) {
+function talchaGetWatermarkConfig(explicitText, explicitOpacity, isDarkTheme = false) {
+  let rawText = explicitText;
+  if (rawText === undefined && typeof localStorage !== 'undefined') {
+    try {
+      const stored = localStorage.getItem('talcha_carta_watermark_text');
+      if (stored !== null) rawText = stored;
+    } catch {}
+  }
+  const text =
+    rawText === undefined || rawText === null
+      ? 'Talchá B2B Oficial'
+      : String(rawText).trim();
+
+  let rawOpacity = explicitOpacity;
+  if (rawOpacity === undefined && typeof localStorage !== 'undefined') {
+    try {
+      const storedOp = localStorage.getItem('talcha_carta_watermark_opacity');
+      if (storedOp !== null && storedOp !== '') {
+        const parsed = parseFloat(storedOp);
+        if (Number.isFinite(parsed)) rawOpacity = parsed;
+      }
+    } catch {}
+  }
+  const defaultOp = isDarkTheme ? 0.08 : 0.055;
+  const parsedOp = Number(rawOpacity);
+  const opacity = Number.isFinite(parsedOp)
+    ? Math.max(0, Math.min(0.3, parsedOp))
+    : defaultOp;
+
+  return { text, opacity };
+}
+
+function talchaDrawOfficialWatermark(doc, isDarkTheme = false, opts = {}) {
   try {
+    const { text, opacity } = talchaGetWatermarkConfig(
+      opts?.text,
+      opts?.opacity,
+      isDarkTheme
+    );
+    if (!text || opacity <= 0.001) return;
+
     const pageWidth = doc.internal?.pageSize?.getWidth?.() || 210;
     const pageHeight = doc.internal?.pageSize?.getHeight?.() || 297;
     const hasGState =
@@ -80,25 +119,36 @@ function talchaDrawOfficialWatermark(doc, isDarkTheme = false) {
       doc.saveGraphicsState();
     }
     if (hasGState) {
-      doc.setGState(new doc.GState({ opacity: isDarkTheme ? 0.08 : 0.055 }));
+      doc.setGState(new doc.GState({ opacity }));
       if (isDarkTheme) {
         doc.setTextColor(212, 172, 126);
       } else {
         doc.setTextColor(139, 38, 53);
       }
     } else {
-      doc.setTextColor(isDarkTheme ? 58 : 232, isDarkTheme ? 50 : 224, isDarkTheme ? 42 : 214);
+      const bg = isDarkTheme ? [24, 21, 18] : [250, 247, 242];
+      const fg = isDarkTheme ? [212, 172, 126] : [139, 38, 53];
+      const blend = Math.max(0.02, Math.min(0.45, opacity * 1.4));
+      doc.setTextColor(
+        Math.round(bg[0] + (fg[0] - bg[0]) * blend),
+        Math.round(bg[1] + (fg[1] - bg[1]) * blend),
+        Math.round(bg[2] + (fg[2] - bg[2]) * blend)
+      );
     }
 
-    doc.setFont('times', 'bold');
-    doc.setFontSize(22);
+    const label = text.slice(0, 48);
+    const len = label.length;
+    const fontSize = len <= 18 ? 22 : Math.max(11, Math.min(21, Math.round((22 * 18) / len)));
 
-    const stepX = 76;
+    doc.setFont('times', 'bold');
+    doc.setFontSize(fontSize);
+
+    const stepX = len <= 18 ? 76 : Math.min(118, Math.max(78, Math.round(len * 3.9)));
     const stepY = 58;
     for (let row = 0, wy = 24; wy < pageHeight + 25; row += 1, wy += stepY) {
       const xShift = row % 2 === 0 ? 0 : stepX * 0.5;
-      for (let wx = -15 + xShift; wx < pageWidth + 30; wx += stepX) {
-        doc.text('Talchá B2B Oficial', wx, wy, {
+      for (let wx = -15 + xShift; wx < pageWidth + 35; wx += stepX) {
+        doc.text(label, wx, wy, {
           angle: 35,
           align: 'center',
         });
@@ -739,7 +789,10 @@ function j9(e) {
       doc.setTextColor(wine.r, wine.g, wine.b);
       doc.text(`${m.page} ${pg} ${m.of} ${finalCount}`, 196, 289, { align: 'right' });
 
-      talchaDrawOfficialWatermark(doc, false);
+      talchaDrawOfficialWatermark(doc, false, {
+        text: e.watermarkText,
+        opacity: e.watermarkOpacity,
+      });
     }
   };
 
@@ -921,18 +974,75 @@ function j9(e) {
   doc.line(14, y, 196, y);
   y += 4.5;
 
+  const resolveCustomPairingTip = (item, localizedBlend) => {
+    const direct =
+      (typeof item?.pairingTip === 'string' && item.pairingTip.trim()) ||
+      (typeof item?.dicaHarmonizacao === 'string' && item.dicaHarmonizacao.trim());
+    if (direct) return direct;
+    let draftMap = {};
+    try {
+      const storedRaw = typeof localStorage !== 'undefined' ? localStorage.getItem('talcha_curator_dicas_v1') : null;
+      const storedObj = storedRaw ? JSON.parse(storedRaw) : null;
+      const globalObj = globalThis.__TALCHA_CURATOR_DRAFT__?.dicasHarmonizacao;
+      draftMap = {
+        ...(storedObj && typeof storedObj === 'object' ? storedObj : {}),
+        ...(globalObj && typeof globalObj === 'object' ? globalObj : {}),
+      };
+    } catch {}
+    const map = {
+      ...draftMap,
+      ...(e?.dicasHarmonizacao && typeof e.dicasHarmonizacao === 'object' ? e.dicasHarmonizacao : {}),
+    };
+    if (!map || Object.keys(map).length === 0) return '';
+    const candidates = [
+      item?.blend?.id,
+      localizedBlend?.id,
+      item?.blend?.name,
+      localizedBlend?.name,
+    ].filter(Boolean);
+    for (const key of candidates) {
+      const val = map[key];
+      if (typeof val === 'string' && val.trim()) return val.trim();
+    }
+    const normKey = (v) =>
+      String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .split('(')[0]
+        .trim()
+        .toLowerCase();
+    const toSlug = (v) => normKey(v).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    const normSet = new Set(candidates.map(normKey).filter(Boolean));
+    const slugSet = new Set(candidates.map(toSlug).filter(Boolean));
+    for (const [k, v] of Object.entries(map)) {
+      if (typeof v !== 'string' || !v.trim()) continue;
+      if (normSet.has(normKey(k)) || slugSet.has(toSlug(k))) {
+        return v.trim();
+      }
+    }
+    return '';
+  };
+
+  const pairingTipLabel =
+    t === 'en'
+      ? 'PRO PAIRING TIP'
+      : t === 'es'
+        ? 'TIP PRO · MARIDAJE'
+        : 'DICA PRO · HARMONIZAÇÃO';
+
   items.forEach((item, idx) => {
     const blend = NM(item.blend, t);
     const catCol = getCategoryAccent(blend.category);
     const catLabel = DM(blend.category, t).toUpperCase();
     const caffLabel = OM(blend.caffeine, t);
+    const customPairingTip = resolveCustomPairingTip(item, blend);
 
     const roleMeta = `${item.roleInMenu ? item.roleInMenu + '  ·  ' : ''}${caffLabel}${
       blend.keyIngredient ? '  ·  ' + blend.keyIngredient : ''
     }`;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.1);
-    const roleMetaLines = doc.splitTextToSize(roleMeta, 112).slice(0, 2);
+    const roleMetaLines = doc.splitTextToSize(roleMeta, 108).slice(0, 2);
 
     const descStr = `${blend.profileHeadline || ''}${
       blend.foodPairings && blend.foodPairings.length > 0
@@ -941,13 +1051,22 @@ function j9(e) {
     }`;
     doc.setFont('times', 'italic');
     doc.setFontSize(7.9);
-    const descLines = doc.splitTextToSize(descStr, 112).slice(0, 2);
+    const descLines = doc.splitTextToSize(descStr, 108).slice(0, 2);
 
+    const boxX = 141;
+    const boxW = 52.5;
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.1);
-    const tipLines = doc.splitTextToSize(item.serviceTip || '', 41.5).slice(0, 2);
+    doc.setFontSize(6.0);
+    const tipLines = doc.splitTextToSize(item.serviceTip || '', boxW - 5).slice(0, customPairingTip ? 1 : 2);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.2);
+    const pairingLines = customPairingTip
+      ? doc.splitTextToSize(customPairingTip, boxW - 5).slice(0, 4)
+      : [];
+
     const leftNeedH = 11.5 + roleMetaLines.length * 3.5 + descLines.length * 3.6 + 2.4;
-    const rightNeedH = 14.5 + tipLines.length * 3.2;
+    const pairingExtraH = pairingLines.length > 0 ? 5.8 + pairingLines.length * 3.1 : 0;
+    const rightNeedH = 14.5 + tipLines.length * 3.1 + pairingExtraH;
     const cardH = Math.max(23.5, leftNeedH, rightNeedH);
 
     if (y + cardH > 276) {
@@ -986,7 +1105,7 @@ function j9(e) {
     doc.setFont('times', 'bold');
     doc.setFontSize(11);
     doc.setTextColor(inkBlack.r, inkBlack.g, inkBlack.b);
-    const maxNameW = 86;
+    const maxNameW = 80;
     const fittedName = doc.splitTextToSize(blend.name, maxNameW)[0] || blend.name;
     doc.text(fittedName, 26.5, y + 6.4);
     const nameW = doc.getTextWidth(fittedName);
@@ -994,7 +1113,7 @@ function j9(e) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(5.7);
     const pillW = Math.min(34, doc.getTextWidth(catLabel) + 5);
-    const pillX = Math.min(26.5 + nameW + 3, 143 - pillW);
+    const pillX = Math.min(26.5 + nameW + 3, 138 - pillW);
     doc.setFillColor(softFill.r, softFill.g, softFill.b);
     doc.roundedRect(pillX, y + 2.8, pillW, 4.4, 1, 1, 'F');
     doc.setDrawColor(catCol.r, catCol.g, catCol.b);
@@ -1015,9 +1134,7 @@ function j9(e) {
     doc.setTextColor(inkCharcoal.r, inkCharcoal.g, inkCharcoal.b);
     doc.text(descLines, 26.5, cy);
 
-    const boxX = 147;
     const boxY = y + 2.2;
-    const boxW = 46.5;
     const boxH = cardH - 4.4;
     doc.setFillColor(softFill.r, softFill.g, softFill.b);
     doc.roundedRect(boxX, boxY, boxW, boxH, 1.2, 1.2, 'F');
@@ -1026,22 +1143,40 @@ function j9(e) {
     doc.roundedRect(boxX, boxY, boxW, boxH, 1.2, 1.2, 'S');
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6.1);
+    doc.setFontSize(6.0);
     doc.setTextColor(wine.r, wine.g, wine.b);
-    doc.text(m.extractionAndService.toUpperCase(), boxX + 2.5, boxY + 4.1);
+    doc.text(m.extractionAndService.toUpperCase(), boxX + 2.5, boxY + 4.0);
 
     const tempVal = blend.brewGuide?.tempC || '90°C';
     const timeVal = blend.brewGuide?.infusionTime || '3 min';
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.1);
+    doc.setFontSize(7.0);
     doc.setTextColor(inkBlack.r, inkBlack.g, inkBlack.b);
-    doc.text(`${tempVal}  ·  ${timeVal}`, boxX + 2.5, boxY + 8.3);
+    doc.text(`${tempVal}  ·  ${timeVal}`, boxX + 2.5, boxY + 8.0);
 
+    let boxCurY = boxY + 11.5;
     if (tipLines.length > 0) {
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(6.1);
+      doc.setFontSize(6.0);
       doc.setTextColor(inkMuted.r, inkMuted.g, inkMuted.b);
-      doc.text(tipLines, boxX + 2.5, boxY + 12.1);
+      doc.text(tipLines, boxX + 2.5, boxCurY);
+      boxCurY += tipLines.length * 3.0 + 0.8;
+    }
+
+    if (pairingLines.length > 0) {
+      doc.setDrawColor(gold.r, gold.g, gold.b);
+      doc.setLineWidth(0.22);
+      doc.line(boxX + 2.5, boxCurY, boxX + boxW - 2.5, boxCurY);
+      boxCurY += 3.1;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(5.7);
+      doc.setTextColor(goldDeep.r, goldDeep.g, goldDeep.b);
+      doc.text(pairingTipLabel, boxX + 2.5, boxCurY);
+      boxCurY += 3.1;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.2);
+      doc.setTextColor(inkBlack.r, inkBlack.g, inkBlack.b);
+      doc.text(pairingLines, boxX + 2.5, boxCurY);
     }
 
     y += cardH + 3.2;

@@ -49,10 +49,14 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Share2,
   ShieldCheck,
   Trash2,
   TrendingUp,
   X,
+  Award,
+  Check,
+  Copy,
 } from 'lucide-react';
 import {
   CartesianGrid,
@@ -63,6 +67,23 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import GraficoEconomiaAnualDashboard from './GraficoEconomiaAnualDashboard';
+import TendenciaVendasEstabelecimentosChart from './TendenciaVendasEstabelecimentosChart';
+import ProjecaoLucroCustoOperacionalChart from './ProjecaoLucroCustoOperacionalChart';
+import ProporcaoChasLucrativosChart from './ProporcaoChasLucrativosChart';
+import SeasonalPushSchedulerCard from './SeasonalPushSchedulerCard';
+import HistoricoPedidosDashboard from './HistoricoPedidosDashboard';
+import GlobalDashboardSearchBar from './GlobalDashboardSearchBar';
+import { downloadCertificadoExcelenciaPdf } from '../utils/certificadoExcelenciaPdf';
+import {
+  copyShareUrlToClipboard,
+  publishSharedCarta,
+} from '../utils/sharedCartaService';
+import CatalogoBlendsDashboardSection, {
+  FALLBACK_CATALOG_BLENDS,
+  filterCatalogBlends,
+  type CatalogBlendItem,
+} from './CatalogoBlendsDashboardSection';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -78,6 +99,7 @@ export const CARTA_CHA_CONSTRAINTS = {
   MAX_OBS_LEN: 500,
   MAX_BLENDS: 20,
   MAX_BLEND_NAME_LEN: 80,
+  MAX_DICA_LEN: 180,
 } as const;
 
 export type PropostaStatus = 'pendente' | 'em_analise' | 'aprovada';
@@ -92,6 +114,7 @@ export interface CartaChaDoc {
   formatoServico?: string;
   itensCount: number;
   blends?: string[];
+  dicasHarmonizacao?: Record<string, string>;
   statusProposta: PropostaStatus;
   observacoes?: string;
   createdAt?: Timestamp | string | Date | null;
@@ -109,6 +132,7 @@ export interface HydratedCartaChaPayload extends CartaChaDoc {
   cartaTitle?: string;
   itemCount?: number;
   customBlendIds?: string[];
+  dicasHarmonizacao?: Record<string, string>;
   _editInCurator?: boolean;
   _loadedFromFirestore?: boolean;
 }
@@ -209,6 +233,21 @@ export function handleFirestoreError(
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
+}
+
+if (typeof globalThis !== 'undefined') {
+  (globalThis as any).__TALCHA_VITE_FIREBASE__ = {
+    config: firebaseConfig,
+    db,
+    auth,
+    doc,
+    getDoc,
+    setDoc,
+    updateDoc,
+    serverTimestamp,
+    handleFirestoreError,
+    OperationType,
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -327,6 +366,14 @@ function escapeCsvCell(value: unknown): string {
     str = `'${str}`;
   }
   return `"${str.replace(/"/g, '""')}"`;
+}
+
+function normalizeSearchText(value?: string | null): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
 }
 
 function getStatusMeta(status: PropostaStatus | string) {
@@ -517,6 +564,36 @@ function DashboardEstabelecimentoCore({
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  // Global Dashboard Search (Orders + Catalog Blends)
+  const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
+  const [matchedOrdersCount, setMatchedOrdersCount] = useState<number>(0);
+  const [totalOrdersCount, setTotalOrdersCount] = useState<number>(0);
+  const [catalogProducts, setCatalogProducts] = useState<CatalogBlendItem[]>(FALLBACK_CATALOG_BLENDS);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/data/catalog.json')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data || !Array.isArray(data.products)) return;
+        setCatalogProducts(data.products);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const matchedCatalogBlends = useMemo(
+    () => filterCatalogBlends(catalogProducts, globalSearchQuery, 'pt'),
+    [catalogProducts, globalSearchQuery]
+  );
+
+  const handleGlobalOrdersCountChange = useCallback((matched: number, total: number) => {
+    setMatchedOrdersCount(matched);
+    setTotalOrdersCount(total);
+  }, []);
+
   // Filters
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'all' | PropostaStatus>('all');
@@ -532,6 +609,7 @@ function DashboardEstabelecimentoCore({
     'Earl Grey Especial, Cherry Rose, Doce Amêndoa, Gengibre Fresh'
   );
   const [newObservacoes, setNewObservacoes] = useState<string>('');
+  const [newDicasHarmonizacao, setNewDicasHarmonizacao] = useState<Record<string, string>>({});
   const [submittingNew, setSubmittingNew] = useState<boolean>(false);
 
   // Row Interactions
@@ -540,10 +618,41 @@ function DashboardEstabelecimentoCore({
   const [editNome, setEditNome] = useState<string>('');
   const [editEstabelecimento, setEditEstabelecimento] = useState<string>('');
   const [editObservacoes, setEditObservacoes] = useState<string>('');
+  const [editDicasHarmonizacao, setEditDicasHarmonizacao] = useState<Record<string, string>>({});
   const [savingEdit, setSavingEdit] = useState<boolean>(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
   const [loadingCuratorId, setLoadingCuratorId] = useState<string | null>(null);
+  const [downloadingCertId, setDownloadingCertId] = useState<string | null>(null);
+  const [sharingCartaId, setSharingCartaId] = useState<string | null>(null);
+  const [sharedLinksMap, setSharedLinksMap] = useState<Record<string, { shareUrl: string; syncedToCloud: boolean }>>({});
+  const [copiedShareId, setCopiedShareId] = useState<string | null>(null);
+
+  const sanitizeDicasMap = useCallback((raw: unknown): Record<string, string> => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, string> = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (count >= CARTA_CHA_CONSTRAINTS.MAX_BLENDS) break;
+      const cleanKey = sanitizeText(k, CARTA_CHA_CONSTRAINTS.MAX_BLEND_NAME_LEN);
+      const cleanVal = typeof v === 'string' ? sanitizeText(v, CARTA_CHA_CONSTRAINTS.MAX_DICA_LEN) : '';
+      if (cleanKey && cleanVal) {
+        out[cleanKey] = cleanVal;
+        count += 1;
+      }
+    }
+    return out;
+  }, []);
+
+  const parsedNewBlends = useMemo(
+    () =>
+      newBlendsText
+        .split(/[,;\n]+/)
+        .map((s) => sanitizeText(s, CARTA_CHA_CONSTRAINTS.MAX_BLEND_NAME_LEN))
+        .filter(Boolean)
+        .slice(0, CARTA_CHA_CONSTRAINTS.MAX_BLENDS),
+    [newBlendsText]
+  );
 
   const notify = useCallback((type: 'success' | 'error', text: string) => {
     setFeedback({ type, text });
@@ -586,6 +695,7 @@ function DashboardEstabelecimentoCore({
         formatoServico: data?.formatoServico ? String(data.formatoServico) : '',
         itensCount: Math.max(1, Number(data?.itensCount) || 1),
         blends: Array.isArray(data?.blends) ? data.blends.map(String) : [],
+        dicasHarmonizacao: sanitizeDicasMap(data?.dicasHarmonizacao),
         statusProposta,
         observacoes: data?.observacoes ? String(data.observacoes) : '',
         createdAt: data?.createdAt || null,
@@ -599,7 +709,7 @@ function DashboardEstabelecimentoCore({
       return tb - ta;
     });
     return items;
-  }, []);
+  }, [sanitizeDicasMap]);
 
   // Real-time Firestore listener on `cartas_cha` scoped strictly to logged user
   useEffect(() => {
@@ -720,6 +830,12 @@ function DashboardEstabelecimentoCore({
       .slice(0, CARTA_CHA_CONSTRAINTS.MAX_BLENDS);
 
     try {
+      const filteredDicas = sanitizeDicasMap(
+        Object.fromEntries(
+          blendList.map((b) => [b, newDicasHarmonizacao[b] || ''])
+        )
+      );
+
       await setDoc(doc(db, 'cartas_cha', cartaId), {
         id: cartaId,
         uid: currentUser.uid,
@@ -737,6 +853,7 @@ function DashboardEstabelecimentoCore({
         ),
         itensCount: Math.max(1, Math.min(20, blendList.length || 4)),
         blends: blendList,
+        dicasHarmonizacao: filteredDicas,
         statusProposta: 'pendente',
         observacoes: sanitizeText(newObservacoes, CARTA_CHA_CONSTRAINTS.MAX_OBS_LEN),
         createdAt: serverTimestamp(),
@@ -745,6 +862,7 @@ function DashboardEstabelecimentoCore({
 
       setNewNome('');
       setNewObservacoes('');
+      setNewDicasHarmonizacao({});
       setShowCreateForm(false);
       notify('success', `Carta "${cleanNome}" salva na coleção cartas_cha.`);
     } catch (error: any) {
@@ -768,6 +886,7 @@ function DashboardEstabelecimentoCore({
     setSavingEdit(true);
     const path = `cartas_cha/${carta.id}`;
     try {
+      const cleanedDicas = sanitizeDicasMap(editDicasHarmonizacao);
       await updateDoc(doc(db, 'cartas_cha', carta.id), {
         nome: cleanNome,
         estabelecimento: sanitizeText(
@@ -775,6 +894,7 @@ function DashboardEstabelecimentoCore({
           CARTA_CHA_CONSTRAINTS.MAX_ESTABELECIMENTO_LEN
         ),
         observacoes: sanitizeText(editObservacoes, CARTA_CHA_CONSTRAINTS.MAX_OBS_LEN),
+        dicasHarmonizacao: cleanedDicas,
         updatedAt: serverTimestamp(),
       });
       setEditingId(null);
@@ -788,6 +908,61 @@ function DashboardEstabelecimentoCore({
       }
     } finally {
       setSavingEdit(false);
+    }
+  };
+
+  // Publish / update a unique shareable read-only link (?carta=<shareId>)
+  const handleShareCarta = async (carta: CartaChaDoc) => {
+    if (sharingCartaId) return;
+    setSharingCartaId(carta.id);
+    try {
+      const isEditingCurrent = editingId === carta.id;
+      const liveNome = isEditingCurrent
+        ? sanitizeText(editNome, CARTA_CHA_CONSTRAINTS.MAX_NOME_LEN, carta.nome)
+        : carta.nome;
+      const liveEstabelecimento = isEditingCurrent
+        ? sanitizeText(editEstabelecimento, CARTA_CHA_CONSTRAINTS.MAX_ESTABELECIMENTO_LEN)
+        : carta.estabelecimento;
+      const liveObservacoes = isEditingCurrent
+        ? sanitizeText(editObservacoes, CARTA_CHA_CONSTRAINTS.MAX_OBS_LEN)
+        : carta.observacoes;
+      const liveDicas = isEditingCurrent
+        ? sanitizeDicasMap(editDicasHarmonizacao)
+        : sanitizeDicasMap(carta.dicasHarmonizacao);
+
+      const res = await publishSharedCarta({
+        sourceCartaId: carta.id,
+        nome: liveNome || 'Carta de Chás Especiais',
+        estabelecimento: liveEstabelecimento || '',
+        segmento: carta.segmento || 'Restaurante',
+        formatoServico: carta.formatoServico || 'Serviço de Salão',
+        menuHighlights: liveObservacoes || '',
+        blends: carta.blends && carta.blends.length > 0 ? carta.blends : ['Earl Grey Especial'],
+        dicasHarmonizacao: liveDicas,
+      });
+
+      setSharedLinksMap((prev) => ({
+        ...prev,
+        [carta.id]: { shareUrl: res.shareUrl, syncedToCloud: res.syncedToCloud },
+      }));
+
+      if (res.copied) {
+        setCopiedShareId(carta.id);
+        setTimeout(() => {
+          setCopiedShareId((curr) => (curr === carta.id ? null : curr));
+        }, 3000);
+      }
+
+      notify(
+        'success',
+        res.copied
+          ? 'Link exclusivo gerado e copiado para a área de transferência!'
+          : 'Link exclusivo gerado com sucesso para a equipe visualizar.'
+      );
+    } catch (error: any) {
+      notify('error', error?.message || 'Não foi possível gerar o link compartilhável.');
+    } finally {
+      setSharingCartaId(null);
     }
   };
 
@@ -862,6 +1037,7 @@ function DashboardEstabelecimentoCore({
               formatoServico: d.formatoServico ? String(d.formatoServico) : '',
               itensCount: Math.max(1, Number(d.itensCount) || latestCarta.itensCount || 1),
               blends: Array.isArray(d.blends) ? d.blends.map(String) : latestCarta.blends || [],
+              dicasHarmonizacao: sanitizeDicasMap(d.dicasHarmonizacao),
               statusProposta:
                 rawStatus === 'aprovada' || rawStatus === 'em_analise' || rawStatus === 'pendente'
                   ? rawStatus
@@ -889,6 +1065,11 @@ function DashboardEstabelecimentoCore({
             // Subcollection doc may not exist if carta was created directly inside cartas_cha
           }
         }
+
+        const mergedDicas = {
+          ...sanitizeDicasMap(extraUserCarta?.dicasHarmonizacao),
+          ...sanitizeDicasMap(latestCarta.dicasHarmonizacao),
+        };
 
         const hydratedPayload: HydratedCartaChaPayload = {
           ...latestCarta,
@@ -919,6 +1100,7 @@ function DashboardEstabelecimentoCore({
           customBlendIds: Array.isArray(extraUserCarta?.customBlendIds)
             ? extraUserCarta.customBlendIds.map(String)
             : undefined,
+          dicasHarmonizacao: mergedDicas,
           _editInCurator: true,
           _loadedFromFirestore: true,
         };
@@ -928,7 +1110,7 @@ function DashboardEstabelecimentoCore({
         setLoadingCuratorId(null);
       }
     },
-    [currentUser, onOpenCarta]
+    [currentUser, onOpenCarta, sanitizeDicasMap]
   );
 
   // Derived stats, monthly revenue trend & filtered list
@@ -962,16 +1144,21 @@ function DashboardEstabelecimentoCore({
   }, [cartas]);
 
   const filteredCartas = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = normalizeSearchText(searchTerm);
     return cartas.filter((c) => {
       if (statusFilter !== 'all' && c.statusProposta !== statusFilter) return false;
       if (segmentFilter !== 'all' && c.segmento !== segmentFilter) return false;
       if (!q) return true;
+      const statusMeta = getStatusMeta(c.statusProposta);
+      const statusSearchText = normalizeSearchText(
+        `${statusMeta.label} ${c.statusProposta} ${String(c.statusProposta || '').replace(/_/g, ' ')}`
+      );
       return (
-        c.nome.toLowerCase().includes(q) ||
-        (c.estabelecimento || '').toLowerCase().includes(q) ||
-        c.segmento.toLowerCase().includes(q) ||
-        (c.observacoes || '').toLowerCase().includes(q)
+        normalizeSearchText(c.nome).includes(q) ||
+        normalizeSearchText(c.estabelecimento).includes(q) ||
+        normalizeSearchText(c.segmento).includes(q) ||
+        normalizeSearchText(c.observacoes).includes(q) ||
+        statusSearchText.includes(q)
       );
     });
   }, [cartas, searchTerm, statusFilter, segmentFilter]);
@@ -1049,6 +1236,53 @@ function DashboardEstabelecimentoCore({
       notify('error', 'Não foi possível gerar o arquivo CSV para download.');
     }
   }, [cartas, filteredCartas, notify]);
+
+  const handleDownloadCertificado = useCallback(
+    async (carta: CartaChaDoc) => {
+      if (downloadingCertId) return;
+      setDownloadingCertId(carta.id);
+      try {
+        let clientLogoDataUrl: string | null = null;
+        try {
+          clientLogoDataUrl = localStorage.getItem('talcha_carta_client_logo') || null;
+        } catch {}
+
+        const rawDate = carta.updatedAt || carta.createdAt;
+        const approvedAtIso =
+          rawDate && typeof (rawDate as { toDate?: () => Date }).toDate === 'function'
+            ? (rawDate as { toDate: () => Date }).toDate().toISOString()
+            : rawDate instanceof Date
+              ? rawDate.toISOString()
+              : typeof rawDate === 'string' && rawDate
+                ? rawDate
+                : new Date().toISOString();
+
+        const { verificationCode } = await downloadCertificadoExcelenciaPdf({
+          establishmentName:
+            carta.estabelecimento || currentUser?.displayName || 'Estabelecimento Parceiro',
+          partnerName: currentUser?.displayName || currentUser?.email || undefined,
+          cartaName: carta.nome,
+          segment: carta.segmento || 'Alta Gastronomia & Hospitalidade',
+          blends: carta.blends || [],
+          blendsCount: carta.itensCount || carta.blends?.length || 4,
+          approvedAt: approvedAtIso,
+          certificateId: carta.id,
+          clientLogoDataUrl,
+          language: 'pt',
+        });
+
+        notify(
+          'success',
+          `Certificado "Parceiro Talchá de Excelência" gerado (${verificationCode}).`
+        );
+      } catch (err: any) {
+        notify('error', err?.message || 'Não foi possível gerar o Certificado de Excelência.');
+      } finally {
+        setDownloadingCertId(null);
+      }
+    },
+    [downloadingCertId, currentUser, notify]
+  );
 
   // Loading auth state (Skeleton Shell)
   if (!authReady) {
@@ -1313,6 +1547,24 @@ function DashboardEstabelecimentoCore({
           </div>
         )}
 
+        {!hideHeader && (
+          <GlobalDashboardSearchBar
+            query={globalSearchQuery}
+            onQueryChange={setGlobalSearchQuery}
+            matchedOrdersCount={matchedOrdersCount}
+            totalOrdersCount={totalOrdersCount}
+            matchedBlendsCount={matchedCatalogBlends.length}
+            totalBlendsCount={catalogProducts.length}
+            language="pt"
+            onJumpToOrders={() =>
+              document.getElementById('dashboard-historico-pedidos-anchor')?.scrollIntoView({ behavior: 'smooth' })
+            }
+            onJumpToCatalog={() =>
+              document.getElementById('dashboard-catalogo-blends-anchor')?.scrollIntoView({ behavior: 'smooth' })
+            }
+          />
+        )}
+
         {/* ── Quick Commercial Proposal Status Summary (Pendente / Em Análise / Aprovada) ── */}
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1552,6 +1804,100 @@ function DashboardEstabelecimentoCore({
         )}
       </div>
 
+      {/* ── Annual Savings Projection Chart (Recharts · Conversão Talchá B2B) ── */}
+      <GraficoEconomiaAnualDashboard
+        cartasCount={cartas.length}
+        totalBlends={totalBlendsHistory}
+        establishmentName={cartas[0]?.estabelecimento || currentUser?.displayName || undefined}
+        loading={loading}
+        onStatusFeedback={notify}
+        onOpenCarta={onOpenCarta ? () => onOpenCarta() : undefined}
+        onOpenLeadModal={onOpenLeadModal}
+      />
+
+      {!hideHeader && (
+        <TendenciaVendasEstabelecimentosChart
+          uid={currentUser?.uid}
+          emailVerified={Boolean(currentUser?.emailVerified)}
+          isAdmin={isAdminUser}
+          cartas={cartas}
+          establishmentName={cartas[0]?.estabelecimento || currentUser?.displayName || undefined}
+          loadingParent={loading}
+          language="pt"
+          onStatusFeedback={notify}
+          onOpenCarta={onOpenCarta ? () => onOpenCarta() : undefined}
+        />
+      )}
+
+      {!hideHeader && (
+        <ProjecaoLucroCustoOperacionalChart
+          cartasCount={cartas.length}
+          totalBlends={totalBlendsHistory}
+          establishmentName={cartas[0]?.estabelecimento || currentUser?.displayName || undefined}
+          loading={loading}
+          language="pt"
+          onStatusFeedback={notify}
+          onOpenLeadModal={onOpenLeadModal}
+        />
+      )}
+
+      {!hideHeader && (
+        <ProporcaoChasLucrativosChart
+          uid={currentUser?.uid}
+          emailVerified={Boolean(currentUser?.emailVerified)}
+          isAdmin={isAdminUser}
+          cartas={cartas}
+          establishmentName={cartas[0]?.estabelecimento || currentUser?.displayName || undefined}
+          loadingParent={loading}
+          language="pt"
+          onStatusFeedback={notify}
+          onOpenCarta={onOpenCarta ? () => onOpenCarta() : undefined}
+          onOpenLeadModal={onOpenLeadModal}
+        />
+      )}
+
+      {!hideHeader && (
+        <SeasonalPushSchedulerCard
+          uid={currentUser?.uid}
+          emailVerified={Boolean(currentUser?.emailVerified)}
+          isAdmin={isAdminUser}
+          establishmentName={cartas[0]?.estabelecimento || currentUser?.displayName || undefined}
+          catalogProducts={catalogProducts}
+          language="pt"
+          compact={false}
+          onStatusFeedback={notify}
+        />
+      )}
+
+      {/* ── Stock Replenishment Order History ── */}
+      <HistoricoPedidosDashboard
+        uid={currentUser?.uid}
+        emailVerified={Boolean(currentUser?.emailVerified)}
+        isAdmin={isAdminUser}
+        establishmentName={cartas[0]?.estabelecimento || currentUser?.displayName || undefined}
+        requesterName={currentUser?.displayName || currentUser?.email || undefined}
+        loadingParent={loading}
+        externalSearchQuery={globalSearchQuery}
+        onMatchedCountChange={handleGlobalOrdersCountChange}
+        onClearExternalSearch={() => setGlobalSearchQuery('')}
+        onStatusFeedback={notify}
+        onOpenLeadModal={onOpenLeadModal}
+      />
+
+      {/* ── Available Catalog Blends (Instant Global Filter) ── */}
+      {!hideHeader && (
+        <CatalogoBlendsDashboardSection
+          searchQuery={globalSearchQuery}
+          onClearSearch={() => setGlobalSearchQuery('')}
+          language="pt"
+          establishmentName={cartas[0]?.estabelecimento || currentUser?.displayName || undefined}
+          requesterName={currentUser?.displayName || currentUser?.email || undefined}
+          products={catalogProducts}
+          onStatusFeedback={notify}
+          onOpenLeadModal={onOpenLeadModal}
+        />
+      )}
+
       {/* ── Optional Create New CartaCha Form ────────────────────────────── */}
       {showCreateForm && (
         <form
@@ -1659,6 +2005,41 @@ function DashboardEstabelecimentoCore({
             />
           </label>
 
+          {parsedNewBlends.length > 0 && (
+            <div className="rounded-xl border border-[#EDE3D5] dark:border-[#322921] bg-[#FAF7F2]/70 dark:bg-[#221C17]/70 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#8B2635] dark:text-[#E88E9B]">
+                  Dicas de Harmonização por Blend
+                </span>
+                <span className="text-[11px] text-[#70675A] dark:text-[#A89E90]">
+                  Notas curtas exibidas ao lado de cada blend no PDF exportado
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {parsedNewBlends.map((blendName) => (
+                  <label key={`new-dica-${blendName}`} className="block space-y-1">
+                    <span className="text-[11px] font-semibold text-[#1E1B18] dark:text-[#FAF8F5] block truncate">
+                      {blendName}
+                    </span>
+                    <input
+                      type="text"
+                      maxLength={CARTA_CHA_CONSTRAINTS.MAX_DICA_LEN}
+                      value={newDicasHarmonizacao[blendName] || ''}
+                      onChange={(e) =>
+                        setNewDicasHarmonizacao((prev) => ({
+                          ...prev,
+                          [blendName]: e.target.value,
+                        }))
+                      }
+                      placeholder="Ex.: Queijos curados, torta de maçã ou entrada cítrica..."
+                      className="w-full px-3 py-1.5 rounded-lg border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#1A1613] text-xs text-[#1E1B18] dark:text-[#FAF8F5]"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"
@@ -1691,14 +2072,15 @@ function DashboardEstabelecimentoCore({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[200px]">
+            <div className="relative min-w-[230px]">
               <Search className="w-3.5 h-3.5 text-[#8A8072] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Buscar por nome ou local..."
-                className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#221C17] text-xs text-[#1E1B18] dark:text-[#FAF8F5]"
+                aria-label="Buscar cartas de chá por nome ou status da proposta"
+                placeholder="Buscar por nome da carta ou status..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#221C17] text-xs text-[#1E1B18] dark:text-[#FAF8F5] placeholder:text-[#8A8072] focus:outline-none focus:border-[#8B2635]"
               />
             </div>
 
@@ -1978,6 +2360,21 @@ function DashboardEstabelecimentoCore({
 
                         <td className="py-3.5 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex items-center justify-end gap-1.5">
+                            {carta.statusProposta === 'aprovada' && (
+                              <button
+                                type="button"
+                                disabled={downloadingCertId === carta.id}
+                                onClick={() => handleDownloadCertificado(carta)}
+                                title="Gerar Certificado Parceiro Talchá de Excelência (PDF)"
+                                className="px-2.5 py-1 rounded-lg border border-[#C68A36] bg-[#C68A36]/14 hover:bg-[#C68A36]/24 text-[#8F5F14] dark:text-[#F3D78E] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                              >
+                                <Award className="w-3 h-3 text-[#C68A36]" />
+                                <span>
+                                  {downloadingCertId === carta.id ? 'Gerando...' : 'Certificado PDF'}
+                                </span>
+                              </button>
+                            )}
+
                             {onOpenCarta && (
                               <button
                                 type="button"
@@ -2082,7 +2479,54 @@ function DashboardEstabelecimentoCore({
                                     className="w-full px-3 py-1.5 rounded-lg border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#221C17] text-xs"
                                   />
                                 </label>
-                                <div className="flex items-center gap-2">
+                                <div className="rounded-lg border border-[#EDE3D5] dark:border-[#322921] bg-[#FAF7F2]/80 dark:bg-[#221C17]/70 p-3 space-y-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#8B2635] dark:text-[#E88E9B]">
+                                      Dicas de Harmonização por Blend
+                                    </span>
+                                    <span className="text-[10px] text-[#70675A] dark:text-[#A89E90]">
+                                      Exibidas ao lado de cada blend no PDF exportado
+                                    </span>
+                                  </div>
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                    {(Array.from(
+                                      new Set([
+                                        ...(carta.blends || []),
+                                        ...Object.keys(editDicasHarmonizacao),
+                                      ])
+                                    ).length > 0
+                                      ? Array.from(
+                                          new Set([
+                                            ...(carta.blends || []),
+                                            ...Object.keys(editDicasHarmonizacao),
+                                          ])
+                                        )
+                                      : ['Harmonização da Carta']
+                                    )
+                                      .slice(0, CARTA_CHA_CONSTRAINTS.MAX_BLENDS)
+                                      .map((blendKey) => (
+                                        <label key={`edit-dica-${carta.id}-${blendKey}`} className="block space-y-1">
+                                          <span className="text-[11px] font-semibold text-[#1E1B18] dark:text-[#FAF8F5] block truncate">
+                                            {blendKey}
+                                          </span>
+                                          <input
+                                            type="text"
+                                            maxLength={CARTA_CHA_CONSTRAINTS.MAX_DICA_LEN}
+                                            value={editDicasHarmonizacao[blendKey] || ''}
+                                            onChange={(e) =>
+                                              setEditDicasHarmonizacao((prev) => ({
+                                                ...prev,
+                                                [blendKey]: e.target.value,
+                                              }))
+                                            }
+                                            placeholder="Nota curta de harmonização (ex.: tortas ou queijos)..."
+                                            className="w-full px-2.5 py-1.5 rounded-lg border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#1A1613] text-xs text-[#1E1B18] dark:text-[#FAF8F5]"
+                                          />
+                                        </label>
+                                      ))}
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
                                   <button
                                     type="button"
                                     onClick={() => handleSaveEdit(carta)}
@@ -2090,6 +2534,19 @@ function DashboardEstabelecimentoCore({
                                     className="px-3 py-1.5 rounded-lg bg-[#8B2635] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                                   >
                                     {savingEdit ? 'Salvando...' : 'Salvar Alterações'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleShareCarta(carta)}
+                                    disabled={sharingCartaId === carta.id}
+                                    className="px-3 py-1.5 rounded-lg border border-[#C68A36] bg-[#FAF4E8] dark:bg-[#261E14] text-xs font-semibold text-[#8B2635] dark:text-[#F3D78E] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                                  >
+                                    <Share2 className="w-3.5 h-3.5 text-[#C68A36]" />
+                                    <span>
+                                      {sharingCartaId === carta.id
+                                        ? 'Gerando Link...'
+                                        : 'Compartilhar Link'}
+                                    </span>
                                   </button>
                                   <button
                                     type="button"
@@ -2135,14 +2592,47 @@ function DashboardEstabelecimentoCore({
                                       Blends Selecionados
                                     </span>
                                     <div className="flex flex-wrap gap-1.5">
-                                      {carta.blends.map((blend, idx) => (
-                                        <span
-                                          key={`${carta.id}-blend-${idx}`}
-                                          className="px-2.5 py-1 rounded-md bg-white dark:bg-[#1A1613] border border-[#E5DACB] dark:border-[#352C23] text-[11px] font-medium text-[#1E1B18] dark:text-[#FAF8F5]"
-                                        >
-                                          {blend}
-                                        </span>
-                                      ))}
+                                      {carta.blends.map((blend, idx) => {
+                                        const resolveTip = (): string => {
+                                          const dicas = carta.dicasHarmonizacao;
+                                          if (!dicas || typeof dicas !== 'object') return '';
+                                          if (typeof dicas[blend] === 'string' && dicas[blend].trim()) {
+                                            return dicas[blend].trim();
+                                          }
+                                          const norm = (s: string) =>
+                                            String(s || '')
+                                              .normalize('NFD')
+                                              .replace(/[\u0300-\u036f]/g, '')
+                                              .split('(')[0]
+                                              .trim()
+                                              .toLowerCase();
+                                          const toSlug = (s: string) =>
+                                            norm(s).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+                                          const bNorm = norm(blend);
+                                          const bSlug = toSlug(blend);
+                                          for (const [k, v] of Object.entries(dicas)) {
+                                            if (typeof v !== 'string' || !v.trim()) continue;
+                                            if (norm(k) === bNorm || (bSlug && toSlug(k) === bSlug)) {
+                                              return v.trim();
+                                            }
+                                          }
+                                          return '';
+                                        };
+                                        const dica = resolveTip();
+                                        return (
+                                          <span
+                                            key={`${carta.id}-blend-${idx}`}
+                                            className="px-2.5 py-1 rounded-md bg-white dark:bg-[#1A1613] border border-[#E5DACB] dark:border-[#352C23] text-[11px] font-medium text-[#1E1B18] dark:text-[#FAF8F5] inline-flex flex-wrap items-center gap-1.5"
+                                          >
+                                            <span>{blend}</span>
+                                            {dica && (
+                                              <span className="text-[10px] text-[#8B2635] dark:text-[#E88E9B] font-normal">
+                                                · Harmonização: {dica}
+                                              </span>
+                                            )}
+                                          </span>
+                                        );
+                                      })}
                                     </div>
                                   </div>
                                 )}
@@ -2175,7 +2665,21 @@ function DashboardEstabelecimentoCore({
                                     </button>
                                   )}
 
-                                  {carta.statusProposta !== 'aprovada' && (
+                                  {carta.statusProposta === 'aprovada' ? (
+                                    <button
+                                      type="button"
+                                      disabled={downloadingCertId === carta.id}
+                                      onClick={() => handleDownloadCertificado(carta)}
+                                      className="px-3 py-1.5 rounded-lg border border-[#C68A36] bg-[#C68A36]/14 hover:bg-[#C68A36]/24 text-xs font-semibold text-[#8F5F14] dark:text-[#F3D78E] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                                    >
+                                      <Award className="w-3.5 h-3.5 text-[#C68A36]" />
+                                      <span>
+                                        {downloadingCertId === carta.id
+                                          ? 'Gerando Certificado...'
+                                          : 'Certificado de Excelência (PDF)'}
+                                      </span>
+                                    </button>
+                                  ) : (
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -2183,6 +2687,7 @@ function DashboardEstabelecimentoCore({
                                         setEditNome(carta.nome);
                                         setEditEstabelecimento(carta.estabelecimento || '');
                                         setEditObservacoes(carta.observacoes || '');
+                                        setEditDicasHarmonizacao(carta.dicasHarmonizacao || {});
                                       }}
                                       className="px-3 py-1.5 rounded-lg border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#1A1613] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                                     >
@@ -2190,6 +2695,20 @@ function DashboardEstabelecimentoCore({
                                       <span>Edição Rápida</span>
                                     </button>
                                   )}
+
+                                  <button
+                                    type="button"
+                                    disabled={sharingCartaId === carta.id}
+                                    onClick={() => handleShareCarta(carta)}
+                                    className="px-3 py-1.5 rounded-lg border border-[#C68A36] bg-[#FAF4E8] dark:bg-[#261E14] hover:bg-[#F3E9D2] text-xs font-semibold text-[#8B2635] dark:text-[#F3D78E] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                                  >
+                                    <Share2 className="w-3.5 h-3.5 text-[#C68A36]" />
+                                    <span>
+                                      {sharingCartaId === carta.id
+                                        ? 'Gerando Link...'
+                                        : 'Compartilhar Link'}
+                                    </span>
+                                  </button>
 
                                   {onOpenLeadModal && (
                                     <button
@@ -2201,6 +2720,55 @@ function DashboardEstabelecimentoCore({
                                     </button>
                                   )}
                                 </div>
+
+                                {sharedLinksMap[carta.id] && (
+                                  <div className="mt-2 p-3 rounded-xl bg-white dark:bg-[#1A1613] border border-[#C68A36]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                                    <div className="min-w-0 flex-1 space-y-0.5">
+                                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#2E6B34] dark:text-[#7FE08A] block">
+                                        {sharedLinksMap[carta.id].syncedToCloud
+                                          ? 'Link Exclusivo Ativo na Nuvem (Somente Leitura)'
+                                          : 'Link Exclusivo Gerado (Visualização Local)'}
+                                      </span>
+                                      <p className="font-mono text-[11px] text-[#5C564D] dark:text-[#C7BFB2] truncate">
+                                        {sharedLinksMap[carta.id].shareUrl}
+                                      </p>
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          const ok = await copyShareUrlToClipboard(sharedLinksMap[carta.id].shareUrl);
+                                          if (ok) {
+                                            setCopiedShareId(carta.id);
+                                            setTimeout(() => {
+                                              setCopiedShareId((curr) => (curr === carta.id ? null : curr));
+                                            }, 3000);
+                                          }
+                                        }}
+                                        className="px-2.5 py-1.5 rounded-lg border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#241E19] font-semibold text-[#1E1B18] dark:text-[#FAF8F5] inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        {copiedShareId === carta.id ? (
+                                          <>
+                                            <Check className="w-3.5 h-3.5 text-[#2E6B34]" />
+                                            <span>Copiado!</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Copy className="w-3.5 h-3.5 text-[#8B2635]" />
+                                            <span>Copiar Link</span>
+                                          </>
+                                        )}
+                                      </button>
+                                      <a
+                                        href={sharedLinksMap[carta.id].shareUrl}
+                                        className="px-2.5 py-1.5 rounded-lg bg-[#8B2635] text-white font-semibold inline-flex items-center gap-1 hover:bg-[#721F2B]"
+                                      >
+                                        <ExternalLink className="w-3.5 h-3.5" />
+                                        <span>Visualizar Carta</span>
+                                      </a>
+                                    </div>
+                                  </div>
+                                )}
                               </div>
                             )}
                           </td>

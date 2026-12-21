@@ -95,9 +95,9 @@ export default function TalchaBrandContextSection({
       ],
       ctaLabel: localize('Estruturar Carta Servir', 'Build Menu for Service', 'Estructurar Carta'),
       action: () => onOpenLeadModal?.('carta', 'Modalidade Servir — Canal HORECA'),
-      secondaryLabel: localize('Abrir Construtor', 'Open Builder', 'Abrir Constructor'),
+      secondaryLabel: localize('Consultoria & Custos', 'Consulting & Costs', 'Consultoría y Costos'),
       secondaryAction: () => {
-        onNavigate?.('carta');
+        onNavigate?.('consultoria');
         window.scrollTo({ top: 0, behavior: 'smooth' });
       },
       icon: Coffee,

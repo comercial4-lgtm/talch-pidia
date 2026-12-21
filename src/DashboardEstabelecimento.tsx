@@ -39,6 +39,8 @@ import {
   BadgeCheck,
   ArrowRight,
   TrendingUp,
+  Award,
+  Share2,
 } from 'lucide-react';
 import {
   CartesianGrid,
@@ -50,6 +52,27 @@ import {
   YAxis,
 } from 'recharts';
 import CartaPdfPreviewModal from './CartaPdfPreviewModal';
+import GraficoEconomiaAnualDashboard from './components/GraficoEconomiaAnualDashboard';
+import TendenciaVendasEstabelecimentosChart from './components/TendenciaVendasEstabelecimentosChart';
+import ProjecaoLucroCustoOperacionalChart from './components/ProjecaoLucroCustoOperacionalChart';
+import ProporcaoChasLucrativosChart from './components/ProporcaoChasLucrativosChart';
+import FcmPushAlertsCard from './components/FcmPushAlertsCard';
+import SeasonalPushSchedulerCard from './components/SeasonalPushSchedulerCard';
+import CalendarioSazonalBlendsDashboard from './components/CalendarioSazonalBlendsDashboard';
+import HistoricoPedidosDashboard from './components/HistoricoPedidosDashboard';
+import GlobalDashboardSearchBar from './components/GlobalDashboardSearchBar';
+import { downloadCertificadoExcelenciaPdf } from './utils/certificadoExcelenciaPdf';
+import { downloadRelatorioFinanceiroEstabelecimentoPdf } from './utils/relatorioFinanceiroPdf';
+import {
+  copyShareUrlToClipboard,
+  publishSharedCarta,
+} from './utils/sharedCartaService';
+import CatalogoBlendsDashboardSection, {
+  FALLBACK_CATALOG_BLENDS,
+  filterCatalogBlends,
+  type CatalogBlendItem,
+} from './components/CatalogoBlendsDashboardSection';
+import { ensureFcmForegroundListener } from './services/talchaFcm';
 import {
   DashboardEstabelecimento as CartasChaFirestoreSection,
   buildMonthlyRevenueTrend,
@@ -76,6 +99,7 @@ export interface SavedCartaItem {
   statusProposta?: 'pendente' | 'em_analise' | 'aprovada';
   removedBlendIds?: string[];
   replacedBlendMap?: Record<string, string>;
+  dicasHarmonizacao?: Record<string, string>;
   savedAt?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -101,6 +125,7 @@ export interface CommercialProposalItem {
   interestType: LeadInterestType;
   recommendedTeaName?: string;
   notes?: string;
+  contactPreference?: 'whatsapp' | 'email';
   status: LeadStatus;
   createdAt: string;
   updatedAt?: string;
@@ -111,6 +136,7 @@ export interface DashboardEstabelecimentoProps {
   onOpenCarta?: (carta?: SavedCartaItem) => void;
   onOpenLeadModal?: (interestType?: LeadInterestType, recommendedTeaName?: string) => void;
   onOpenFullDashboard?: () => void;
+  onOpenCatalog?: (query?: string, lineTab?: 'core' | 'rtd' | 'longevidade') => void;
   variant?: 'full' | 'compact';
 }
 
@@ -454,6 +480,7 @@ function DashboardEstabelecimentoInner({
   onOpenCarta = () => {},
   onOpenLeadModal = () => {},
   onOpenFullDashboard,
+  onOpenCatalog,
   variant = 'full',
 }: DashboardEstabelecimentoProps) {
   const bridge = getBridge();
@@ -471,7 +498,9 @@ function DashboardEstabelecimentoInner({
   } = useAuth();
   const { language, localize } = useLang();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'cartas' | 'cartas_cha' | 'propostas'>(() => {
+  const [activeTab, setActiveTab] = useState<
+    'overview' | 'cartas' | 'cartas_cha' | 'propostas' | 'pedidos' | 'catalogo' | 'lembretes'
+  >(() => {
     const init = (globalThis as any).__TALCHA_DASHBOARD_INIT_STATE__;
     if (variant === 'full' && init?.tab) return init.tab;
     return 'overview';
@@ -482,6 +511,11 @@ function DashboardEstabelecimentoInner({
   const [loading, setLoading] = useState<boolean>(true);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+
+  // Global Dashboard Search (Orders + Catalog Blends)
+  const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
+  const [matchedOrdersCount, setMatchedOrdersCount] = useState<number>(0);
+  const [totalOrdersCount, setTotalOrdersCount] = useState<number>(0);
 
   // Filters
   const [cartaSearch, setCartaSearch] = useState('');
@@ -497,6 +531,32 @@ function DashboardEstabelecimentoInner({
   });
   const [proposalTypeFilter, setProposalTypeFilter] = useState<'all' | LeadInterestType>('all');
 
+  const catalogProducts = useMemo<CatalogBlendItem[]>(() => {
+    if (Array.isArray(catalog?.products) && catalog.products.length > 0) {
+      return catalog.products;
+    }
+    return FALLBACK_CATALOG_BLENDS;
+  }, [catalog]);
+
+  const matchedCatalogBlends = useMemo(
+    () => filterCatalogBlends(catalogProducts, globalSearchQuery, language),
+    [catalogProducts, globalSearchQuery, language]
+  );
+
+  const handleGlobalSearchChange = useCallback((nextVal: string) => {
+    setGlobalSearchQuery(nextVal);
+    try {
+      window.dispatchEvent(
+        new CustomEvent('talcha_dashboard_global_search', { detail: nextVal })
+      );
+    } catch {}
+  }, []);
+
+  const handleOrdersCountChange = useCallback((matched: number, total: number) => {
+    setMatchedOrdersCount(matched);
+    setTotalOrdersCount(total);
+  }, []);
+
   // Detailed view & Carta Firestore editing state
   const [expandedCartaIds, setExpandedCartaIds] = useState<Record<string, boolean>>({});
   const [editingCartaId, setEditingCartaId] = useState<string | null>(null);
@@ -504,14 +564,81 @@ function DashboardEstabelecimentoInner({
   const [editCartaVenue, setEditCartaVenue] = useState('');
   const [editCartaService, setEditCartaService] = useState('');
   const [editCartaHighlights, setEditCartaHighlights] = useState('');
+  const [editCartaDicas, setEditCartaDicas] = useState<Record<string, string>>({});
   const [savingCartaId, setSavingCartaId] = useState<string | null>(null);
   const [syncingCartaId, setSyncingCartaId] = useState<string | null>(null);
   const [loadingCuratorCartaId, setLoadingCuratorCartaId] = useState<string | null>(null);
+
+  const sanitizeDicasMap = useCallback(
+    (raw?: Record<string, any>): Record<string, string> => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (Object.keys(out).length >= 20) break;
+        const cleanKey = storage.sanitizeText(String(k), 80, '');
+        const cleanVal = storage.sanitizeText(String(v ?? ''), 180, '');
+        if (cleanKey && cleanVal) out[cleanKey] = cleanVal;
+      }
+      return out;
+    },
+    [storage]
+  );
+
+  const resolveBlendPairingTip = useCallback(
+    (dicas?: Record<string, string>, blendId?: string, blendName?: string): string => {
+      if (!dicas || typeof dicas !== 'object') return '';
+      if (blendId && typeof dicas[blendId] === 'string' && dicas[blendId].trim()) {
+        return dicas[blendId].trim();
+      }
+      if (blendName && typeof dicas[blendName] === 'string' && dicas[blendName].trim()) {
+        return dicas[blendName].trim();
+      }
+      const normKey = (v: unknown) =>
+        String(v || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .split('(')[0]
+          .trim()
+          .toLowerCase();
+      const toSlug = (v: unknown) =>
+        normKey(v)
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '');
+
+      const idNorm = normKey(blendId);
+      const nameNorm = normKey(blendName);
+      const idSlug = toSlug(blendId);
+      const nameSlug = toSlug(blendName);
+
+      for (const [k, v] of Object.entries(dicas)) {
+        if (!v || typeof v !== 'string' || !v.trim()) continue;
+        const kn = normKey(k);
+        const ks = toSlug(k);
+        if (
+          (idNorm && kn === idNorm) ||
+          (nameNorm && kn === nameNorm) ||
+          (idSlug && ks === idSlug) ||
+          (nameSlug && ks === nameSlug)
+        ) {
+          return v.trim();
+        }
+      }
+      return '';
+    },
+    []
+  );
 
   // Inline Interactions
   const [confirmDeleteCartaId, setConfirmDeleteCartaId] = useState<string | null>(null);
   const [confirmDeleteProposalId, setConfirmDeleteProposalId] = useState<string | null>(null);
   const [downloadingCartaId, setDownloadingCartaId] = useState<string | null>(null);
+  const [downloadingCertId, setDownloadingCertId] = useState<string | null>(null);
+  const [exportingFinancialPdf, setExportingFinancialPdf] = useState(false);
+  const [sharingCartaId, setSharingCartaId] = useState<string | null>(null);
+  const [sharedLinksMap, setSharedLinksMap] = useState<
+    Record<string, { shareUrl: string; syncedToCloud: boolean }>
+  >({});
+  const [copiedShareId, setCopiedShareId] = useState<string | null>(null);
   const [previewCarta, setPreviewCarta] = useState<SavedCartaItem | null>(null);
   const [editingProposalId, setEditingProposalId] = useState<string | null>(null);
   const [editQty, setEditQty] = useState('');
@@ -574,7 +701,56 @@ function DashboardEstabelecimentoInner({
       const replaced = carta.replacedBlendMap || {};
       const resolvedItems: any[] = [];
 
-      if (Array.isArray(tpl?.items)) {
+      const normMatch = (v: unknown) =>
+        String(v || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .split('(')[0]
+          .trim()
+          .toLowerCase();
+      const slugMatch = (v: unknown) =>
+        normMatch(v)
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '');
+
+      const findCatalogProduct = (token: string) => {
+        const tNorm = normMatch(token);
+        const tSlug = slugMatch(token);
+        return catalog.products.find(
+          (p) =>
+            p.id === token ||
+            slugMatch(p.id) === tSlug ||
+            normMatch(p.name) === tNorm ||
+            slugMatch(p.name) === tSlug ||
+            (tNorm && (normMatch(p.name).includes(tNorm) || tNorm.includes(normMatch(p.name))))
+        );
+      };
+
+      const rawBlendsList = Array.isArray(carta.blends) ? carta.blends : [];
+      const useExplicitBlendsList =
+        rawBlendsList.length > 0 && (!Array.isArray(carta.customBlendIds) || carta.customBlendIds.length === 0);
+
+      if (useExplicitBlendsList) {
+        for (const token of rawBlendsList) {
+          const product = findCatalogProduct(String(token || ''));
+          if (product && !resolvedItems.some((it) => it.blend?.id === product.id)) {
+            const locP = catalog.localizeProduct(product, language);
+            resolvedItems.push({
+              blend: product,
+              roleInMenu: localize(
+                `Seleção da Carta · ${catalog.localizeCategory(locP.category, language)}`,
+                `Menu Selection · ${catalog.localizeCategory(locP.category, language)}`,
+                `Selección de Carta · ${catalog.localizeCategory(locP.category, language)}`
+              ),
+              serviceTip: `${locP.brewGuide?.tempC || '90°C'} · ${
+                locP.brewGuide?.infusionTime || '3 min'
+              }`,
+            });
+          }
+        }
+      }
+
+      if (resolvedItems.length === 0 && Array.isArray(tpl?.items)) {
         for (const baseItem of tpl.items) {
           if (removed.has(baseItem.blend.id)) continue;
           const replId = replaced[baseItem.blend.id];
@@ -599,7 +775,7 @@ function DashboardEstabelecimentoInner({
       if (Array.isArray(carta.customBlendIds)) {
         for (const customId of carta.customBlendIds) {
           if (resolvedItems.some((it) => it.blend.id === customId)) continue;
-          const product = catalog.products.find((p) => p.id === customId);
+          const product = findCatalogProduct(String(customId || ''));
           if (product) {
             const locP = catalog.localizeProduct(product, language);
             resolvedItems.push({
@@ -617,9 +793,16 @@ function DashboardEstabelecimentoInner({
         }
       }
 
-      return { tpl, items: resolvedItems };
+      const withDicas = resolvedItems.map((it) => {
+        const tip =
+          resolveBlendPairingTip(carta.dicasHarmonizacao, it.blend?.id, it.blend?.name) ||
+          (typeof it.pairingTip === 'string' ? it.pairingTip : '');
+        return tip ? { ...it, pairingTip: tip } : it;
+      });
+
+      return { tpl, items: withDicas };
     },
-    [catalog, language, localize]
+    [catalog, language, localize, resolveBlendPairingTip]
   );
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -717,6 +900,7 @@ function DashboardEstabelecimentoInner({
             cartaTitle: d.cartaTitle || '',
             itemCount: Number(d.itemCount) || 4,
             customBlendIds: Array.isArray(d.customBlendIds) ? d.customBlendIds : [],
+            dicasHarmonizacao: sanitizeDicasMap(d.dicasHarmonizacao),
             createdAt: d.createdAt,
             updatedAt: d.updatedAt,
             savedAt: d.updatedAt || d.createdAt,
@@ -769,9 +953,16 @@ function DashboardEstabelecimentoInner({
                 : 'pendente';
             const existing = cloudCartas.find((c) => c.id === docId);
             const blendsArr = Array.isArray(d.blends) ? d.blends.map(String) : [];
+            const chaDicas = sanitizeDicasMap(d.dicasHarmonizacao);
             if (existing) {
               existing.statusProposta = statusProposta;
               if (blendsArr.length > 0) existing.blends = blendsArr;
+              if (Object.keys(chaDicas).length > 0) {
+                existing.dicasHarmonizacao = {
+                  ...(existing.dicasHarmonizacao || {}),
+                  ...chaDicas,
+                };
+              }
               if (d.itensCount) existing.itemCount = Math.max(1, Number(d.itensCount) || existing.itemCount);
               if (d.createdAt && !existing.createdAt) existing.createdAt = String(d.createdAt);
               if (d.updatedAt) existing.updatedAt = String(d.updatedAt);
@@ -787,6 +978,7 @@ function DashboardEstabelecimentoInner({
                 menuHighlights: d.observacoes ? String(d.observacoes) : '',
                 itemCount: Math.max(1, Number(d.itensCount) || blendsArr.length || 4),
                 blends: blendsArr,
+                dicasHarmonizacao: chaDicas,
                 statusProposta,
                 createdAt: d.createdAt ? String(d.createdAt) : undefined,
                 updatedAt: d.updatedAt ? String(d.updatedAt) : undefined,
@@ -841,6 +1033,7 @@ function DashboardEstabelecimentoInner({
                 : 'proposta') as LeadInterestType,
               recommendedTeaName: d.recommendedTeaName || '',
               notes: d.notes || '',
+              contactPreference: d.contactPreference === 'email' ? 'email' : d.whatsapp ? 'whatsapp' : undefined,
               status: (['novo', 'em_atendimento', 'concluido'].includes(d.status)
                 ? d.status
                 : 'novo') as LeadStatus,
@@ -924,6 +1117,12 @@ function DashboardEstabelecimentoInner({
     };
   }, [user, loadDashboardData]);
 
+  useEffect(() => {
+    if (isAuthReady && user) {
+      ensureFcmForegroundListener().catch(() => {});
+    }
+  }, [isAuthReady, user]);
+
   // ───────────────────────────────────────────────────────────────────────────
   // Carta Firestore Actions (Sync, Edit, Duplicate, Delete, PDF Export)
   // ───────────────────────────────────────────────────────────────────────────
@@ -946,6 +1145,7 @@ function DashboardEstabelecimentoInner({
       const customIds = Array.isArray(carta.customBlendIds)
         ? carta.customBlendIds.slice(0, 20).map((id) => storage.sanitizeText(String(id), 80, ''))
         : [];
+      const cleanedDicas = sanitizeDicasMap(carta.dicasHarmonizacao);
 
       const path = `users/${safeUid}/cartas/${safeCartaId}`;
       try {
@@ -963,6 +1163,7 @@ function DashboardEstabelecimentoInner({
           cartaTitle: storage.sanitizeText(carta.cartaTitle, 160, 'Carta de Chás B2B'),
           itemCount: Math.max(1, Math.min(20, Number(carta.itemCount) || 4)),
           customBlendIds: customIds.filter(Boolean),
+          dicasHarmonizacao: cleanedDicas,
           createdAt: firebase.serverTimestamp(),
           updatedAt: firebase.serverTimestamp(),
         });
@@ -977,6 +1178,7 @@ function DashboardEstabelecimentoInner({
             formatoServico: storage.sanitizeText(carta.serviceFormat, 160, 'Serviço de Salão'),
             itensCount: Math.max(1, Math.min(20, Number(carta.itemCount) || 4)),
             blends: customIds.filter(Boolean),
+            dicasHarmonizacao: cleanedDicas,
             statusProposta: 'pendente',
             observacoes: storage.sanitizeText(carta.menuHighlights, 500, ''),
             createdAt: firebase.serverTimestamp(),
@@ -987,7 +1189,7 @@ function DashboardEstabelecimentoInner({
         firebase.handleFirestoreError(err, firebase.OperationType.CREATE, path);
       }
     },
-    [ensureUserProfileDoc, firebase, firebaseUser, localize, storage]
+    [ensureUserProfileDoc, firebase, firebaseUser, localize, sanitizeDicasMap, storage]
   );
 
   const handleSyncCartaToCloud = async (carta: SavedCartaItem) => {
@@ -1023,6 +1225,7 @@ function DashboardEstabelecimentoInner({
     setEditCartaVenue(carta.establishmentName || '');
     setEditCartaService(carta.serviceFormat || '');
     setEditCartaHighlights(carta.menuHighlights || '');
+    setEditCartaDicas(sanitizeDicasMap(carta.dicasHarmonizacao));
     setExpandedCartaIds((prev) => ({ ...prev, [carta.id]: true }));
   };
 
@@ -1035,6 +1238,7 @@ function DashboardEstabelecimentoInner({
     const nextVenue = storage.sanitizeText(editCartaVenue, 150, '');
     const nextService = storage.sanitizeText(editCartaService, 160, '');
     const nextHighlights = storage.sanitizeText(editCartaHighlights, 500, '');
+    const cleanedDicas = sanitizeDicasMap(editCartaDicas);
     const nowIso = new Date().toISOString();
 
     try {
@@ -1056,10 +1260,25 @@ function DashboardEstabelecimentoInner({
             customBlendIds: Array.isArray(carta.customBlendIds)
               ? carta.customBlendIds.slice(0, 20).map((id) => storage.sanitizeText(String(id), 80, '')).filter(Boolean)
               : [],
+            dicasHarmonizacao: cleanedDicas,
             updatedAt: firebase.serverTimestamp(),
           });
         } catch (err) {
           firebase.handleFirestoreError(err, firebase.OperationType.UPDATE, path);
+        }
+
+        const isAdminUser = (firebaseUser.email || '').toLowerCase() === 'comercial4@talcha.com.br';
+        if (carta.statusProposta !== 'aprovada' || isAdminUser) {
+          await firebase
+            .updateDoc(firebase.doc(firebase.db, 'cartas_cha', safeCartaId), {
+              nome: nextName,
+              estabelecimento: nextVenue,
+              formatoServico: nextService,
+              observacoes: nextHighlights,
+              dicasHarmonizacao: cleanedDicas,
+              updatedAt: firebase.serverTimestamp(),
+            })
+            .catch(() => {});
         }
       }
 
@@ -1079,6 +1298,7 @@ function DashboardEstabelecimentoInner({
                     establishmentName: nextVenue,
                     serviceFormat: nextService,
                     menuHighlights: nextHighlights,
+                    dicasHarmonizacao: cleanedDicas,
                     updatedAt: nowIso,
                   }
                 : item
@@ -1097,6 +1317,7 @@ function DashboardEstabelecimentoInner({
                 establishmentName: nextVenue,
                 serviceFormat: nextService,
                 menuHighlights: nextHighlights,
+                dicasHarmonizacao: cleanedDicas,
                 updatedAt: nowIso,
               }
             : c
@@ -1111,6 +1332,98 @@ function DashboardEstabelecimentoInner({
       showFeedback('error', err?.message || 'Erro ao atualizar a carta no Firestore.');
     } finally {
       setSavingCartaId(null);
+    }
+  };
+
+  // Publish / update unique shareable URL (?carta=<shareId>) for team viewing
+  const handleShareCarta = async (
+    carta: SavedCartaItem,
+    resolvedItems?: Array<{ blend?: any; pairingTip?: string }>
+  ) => {
+    if (sharingCartaId) return;
+    setSharingCartaId(carta.id);
+    try {
+      const isEditingCurrent = editingCartaId === carta.id;
+      const liveNome = isEditingCurrent
+        ? storage.sanitizeText(editCartaName, 140, carta.name || 'Carta Personalizada')
+        : carta.name || 'Carta Personalizada';
+      const liveVenue = isEditingCurrent
+        ? storage.sanitizeText(editCartaVenue, 150, '')
+        : carta.establishmentName || '';
+      const liveService = isEditingCurrent
+        ? storage.sanitizeText(editCartaService, 160, '')
+        : carta.serviceFormat || 'Serviço de Salão';
+      const liveHighlights = isEditingCurrent
+        ? storage.sanitizeText(editCartaHighlights, 500, '')
+        : carta.menuHighlights || '';
+      const liveDicas = isEditingCurrent
+        ? sanitizeDicasMap(editCartaDicas)
+        : sanitizeDicasMap(carta.dicasHarmonizacao);
+
+      const resolvedBlendNames = (resolvedItems || [])
+        .map((it) => it?.blend?.id || it?.blend?.name)
+        .filter(Boolean) as string[];
+      const fallbackBlendNames = Array.isArray(carta.customBlendIds)
+        ? carta.customBlendIds.filter(Boolean)
+        : [];
+      const blends =
+        resolvedBlendNames.length > 0
+          ? resolvedBlendNames
+          : fallbackBlendNames.length > 0
+          ? fallbackBlendNames
+          : ['Earl Grey Especial'];
+
+      const res = await publishSharedCarta({
+        sourceCartaId: carta.id,
+        nome: liveNome,
+        estabelecimento: liveVenue,
+        segmento: carta.businessType || 'Restaurante',
+        formatoServico: liveService,
+        audienceProfile: carta.audienceProfile || '',
+        operatingHours: carta.operatingHours || '',
+        menuHighlights: liveHighlights,
+        blends,
+        dicasHarmonizacao: liveDicas,
+      });
+
+      setSharedLinksMap((prev) => ({
+        ...prev,
+        [carta.id]: { shareUrl: res.shareUrl, syncedToCloud: res.syncedToCloud },
+      }));
+
+      if (res.copied) {
+        setCopiedShareId(carta.id);
+        setTimeout(() => {
+          setCopiedShareId((curr) => (curr === carta.id ? null : curr));
+        }, 3000);
+      }
+
+      showFeedback(
+        'success',
+        res.copied
+          ? localize(
+              'Link exclusivo gerado e copiado! Envie para sua equipe visualizar.',
+              'Unique share link generated and copied!',
+              '¡Enlace exclusivo generado y copiado!'
+            )
+          : localize(
+              'Link exclusivo gerado! Copie e envie para sua equipe.',
+              'Unique share link generated!',
+              '¡Enlace exclusivo generado!'
+            )
+      );
+    } catch (err: any) {
+      showFeedback(
+        'error',
+        err?.message ||
+          localize(
+            'Não foi possível gerar o link compartilhável.',
+            'Could not generate shareable link.',
+            'No fue posible generar el enlace.'
+          )
+      );
+    } finally {
+      setSharingCartaId(null);
     }
   };
 
@@ -1162,6 +1475,10 @@ function DashboardEstabelecimentoInner({
                 customBlendIds: Array.isArray(d.customBlendIds)
                   ? d.customBlendIds.map(String)
                   : hydrated.customBlendIds,
+                dicasHarmonizacao: {
+                  ...(hydrated.dicasHarmonizacao || {}),
+                  ...sanitizeDicasMap(d.dicasHarmonizacao),
+                },
                 source: 'cloud',
                 _loadedFromFirestore: true,
               };
@@ -1203,6 +1520,10 @@ function DashboardEstabelecimentoInner({
                   c.observacoes !== undefined ? String(c.observacoes) : hydrated.menuHighlights,
                 itemCount: Number(c.itensCount) || hydrated.itemCount,
                 blends: Array.isArray(c.blends) ? c.blends.map(String) : hydrated.blends,
+                dicasHarmonizacao: {
+                  ...(hydrated.dicasHarmonizacao || {}),
+                  ...sanitizeDicasMap(c.dicasHarmonizacao),
+                },
                 statusProposta:
                   rawStatus === 'aprovada' || rawStatus === 'em_analise' || rawStatus === 'pendente'
                     ? rawStatus
@@ -1220,7 +1541,7 @@ function DashboardEstabelecimentoInner({
         setLoadingCuratorCartaId(null);
       }
     },
-    [firebase, firebaseUser, onOpenCarta, storage]
+    [firebase, firebaseUser, onOpenCarta, sanitizeDicasMap, storage]
   );
 
   const handleOpenCartaChaDocInCurator = useCallback(
@@ -1246,6 +1567,7 @@ function DashboardEstabelecimentoInner({
         itemCount: Math.max(1, Number(cartaCha.itemCount || cartaCha.itensCount) || 4),
         customBlendIds: Array.isArray(cartaCha.customBlendIds) ? cartaCha.customBlendIds : undefined,
         blends: Array.isArray(cartaCha.blends) ? cartaCha.blends : undefined,
+        dicasHarmonizacao: sanitizeDicasMap(cartaCha.dicasHarmonizacao),
         statusProposta: cartaCha.statusProposta,
         source: 'cloud',
         _editInCurator: true,
@@ -1253,7 +1575,7 @@ function DashboardEstabelecimentoInner({
       };
       onOpenCarta(payload);
     },
-    [onOpenCarta]
+    [onOpenCarta, sanitizeDicasMap]
   );
 
   const handleDuplicateCarta = async (carta: SavedCartaItem) => {
@@ -1350,6 +1672,7 @@ function DashboardEstabelecimentoInner({
         cartaSubtitle: tpl?.subtitle || '',
         strategicRationale: tpl?.strategicRationale || '',
         items,
+        dicasHarmonizacao: carta.dicasHarmonizacao || {},
         language,
         theme: 'editorial',
         mode: 'executive',
@@ -1367,6 +1690,88 @@ function DashboardEstabelecimentoInner({
       showFeedback('error', err?.message || 'Erro ao gerar PDF da carta.');
     } finally {
       setDownloadingCartaId(null);
+    }
+  };
+
+  const isCartaApproved = useCallback(
+    (carta: SavedCartaItem): boolean => {
+      if (carta.statusProposta === 'aprovada') return true;
+      const matched = findMatchingProposalForCarta(carta, proposals);
+      return matched?.status === 'concluido';
+    },
+    [proposals]
+  );
+
+  const firstApprovedCarta = useMemo(
+    () => cartas.find((c) => isCartaApproved(c)) || null,
+    [cartas, isCartaApproved]
+  );
+
+  const firstApprovedProposal = useMemo(
+    () => proposals.find((p) => p.status === 'concluido') || null,
+    [proposals]
+  );
+
+  const handleDownloadCertificadoCarta = async (
+    carta?: SavedCartaItem | null,
+    fallbackProposal?: CommercialProposalItem | null
+  ) => {
+    const targetId = carta?.id || fallbackProposal?.id || 'global-cert';
+    if (downloadingCertId) return;
+    setDownloadingCertId(targetId);
+    try {
+      const resolvedBlends = carta ? resolveCartaBlends(carta).items : [];
+      const blendNames =
+        resolvedBlends.length > 0
+          ? resolvedBlends.map((it) => it.blend?.name).filter((n): n is string => Boolean(n))
+          : Array.isArray(carta?.blends)
+            ? carta.blends
+            : [];
+      let clientLogoDataUrl: string | null = null;
+      try {
+        clientLogoDataUrl = localStorage.getItem('talcha_carta_client_logo') || null;
+      } catch {}
+
+      const venue =
+        carta?.establishmentName ||
+        fallbackProposal?.company ||
+        userProfile?.company ||
+        establishmentTitle;
+      const cartaLabel =
+        carta?.cartaTitle ||
+        carta?.name ||
+        fallbackProposal?.recommendedTeaName ||
+        'Carta Oficial de Chás Especiais Talchá';
+
+      const { verificationCode } = await downloadCertificadoExcelenciaPdf({
+        establishmentName: venue,
+        partnerName: userProfile?.displayName || user?.name || user?.displayName || undefined,
+        cartaName: cartaLabel,
+        segment: carta?.businessType || 'Alta Gastronomia & Hospitalidade',
+        blends: blendNames,
+        blendsCount: carta?.itemCount || blendNames.length || 4,
+        approvedAt:
+          carta?.updatedAt ||
+          fallbackProposal?.updatedAt ||
+          carta?.createdAt ||
+          new Date().toISOString(),
+        certificateId: targetId,
+        clientLogoDataUrl,
+        language,
+      });
+
+      showFeedback(
+        'success',
+        localize(
+          `Certificado "Parceiro Talchá de Excelência" gerado (${verificationCode}).`,
+          `Certificate "Talchá Partner of Excellence" downloaded (${verificationCode}).`,
+          `Certificado "Socio Talchá de Excelencia" generado (${verificationCode}).`
+        )
+      );
+    } catch (err: any) {
+      showFeedback('error', err?.message || 'Erro ao gerar o Certificado de Excelência.');
+    } finally {
+      setDownloadingCertId(null);
     }
   };
 
@@ -1598,19 +2003,50 @@ function DashboardEstabelecimentoInner({
 
   const latestProposal = useMemo(() => proposals[0] || null, [proposals]);
 
+  const getCartaEffectiveStatusSearchText = useCallback(
+    (c: SavedCartaItem): string => {
+      const matched = findMatchingProposalForCarta(c, proposals);
+      const statusTokens: string[] = [];
+      if (c.statusProposta) {
+        statusTokens.push(
+          c.statusProposta,
+          c.statusProposta.replace(/_/g, ' '),
+          c.statusProposta === 'aprovada'
+            ? 'aprovada approved aprobada'
+            : c.statusProposta === 'em_analise'
+            ? 'em analise under review en analisis'
+            : 'pendente pending pendiente'
+        );
+      }
+      if (matched) {
+        const meta = getStatusMeta(matched.status, localize);
+        const ptMeta = getStatusMeta(matched.status, (pt) => pt);
+        statusTokens.push(meta.label, ptMeta.label, matched.status);
+      } else if (!c.statusProposta) {
+        statusTokens.push(
+          localize('Sem proposta', 'No proposal', 'Sin propuesta'),
+          'sem proposta'
+        );
+      }
+      return normalizeStr(statusTokens.join(' '));
+    },
+    [proposals, localize]
+  );
+
   const filteredCartas = useMemo(() => {
-    const q = cartaSearch.trim().toLowerCase();
+    const q = normalizeStr(cartaSearch);
     return cartas.filter((c) => {
       if (cartaSegmentFilter !== 'all' && c.businessType !== cartaSegmentFilter) return false;
       if (!q) return true;
       return (
-        c.name.toLowerCase().includes(q) ||
-        (c.establishmentName || '').toLowerCase().includes(q) ||
-        (c.businessType || '').toLowerCase().includes(q) ||
-        (c.menuHighlights || '').toLowerCase().includes(q)
+        normalizeStr(c.name).includes(q) ||
+        normalizeStr(c.establishmentName).includes(q) ||
+        normalizeStr(c.businessType).includes(q) ||
+        normalizeStr(c.menuHighlights).includes(q) ||
+        getCartaEffectiveStatusSearchText(c).includes(q)
       );
     });
-  }, [cartas, cartaSearch, cartaSegmentFilter]);
+  }, [cartas, cartaSearch, cartaSegmentFilter, getCartaEffectiveStatusSearchText]);
 
   const filteredProposals = useMemo(() => {
     const q = proposalSearch.trim().toLowerCase();
@@ -1748,6 +2184,163 @@ function DashboardEstabelecimentoInner({
     proposals,
     resolveCartaBlends,
     showFeedback,
+  ]);
+
+  const handleExportFinancialReportPdf = useCallback(async () => {
+    if (exportingFinancialPdf) return;
+    setExportingFinancialPdf(true);
+    try {
+      let clientLogoDataUrl: string | null = null;
+      try {
+        clientLogoDataUrl = localStorage.getItem('talcha_carta_client_logo') || null;
+      } catch {}
+
+      const suggestedCupsPerDay = Math.max(
+        20,
+        Math.min(90, kpis.cartasCount * 12 + kpis.totalBlends * 2)
+      );
+
+      // Build live blend profiles from the establishment's saved cartas & catalog
+      const blendNamesSet = new Set<string>();
+      const blendProfilesFromCartas: Array<{
+        name: string;
+        category?: string;
+        costPerCupBrl: number;
+        suggestedPriceBrl: number;
+        netProfitPerCupBrl: number;
+        marginPct: number;
+        monthlyCups: number;
+        monthlyRevenueBrl: number;
+        monthlyProfitBrl: number;
+        profitSharePct?: number;
+      }> = [];
+
+      cartas.forEach((carta) => {
+        const resolved = resolveCartaBlends(carta);
+        resolved.items.forEach((item: any) => {
+          const bName = String(item?.blend?.name || item?.name || '').trim();
+          if (!bName || blendNamesSet.has(bName.toLowerCase())) return;
+          blendNamesSet.add(bName.toLowerCase());
+          const cat = String(item?.blend?.category || 'Blend Especial');
+          const catLow = cat.toLowerCase();
+          const isPremium =
+            catLow.includes('preto') ||
+            catLow.includes('branco') ||
+            bName.toLowerCase().includes('cherry') ||
+            bName.toLowerCase().includes('earl');
+          const cost = isPremium ? 1.55 : 1.4;
+          const price = isPremium ? 19 : 16;
+          const prep = 0.75;
+          const net = Math.max(1, price - cost - prep);
+          const cups = isPremium ? 175 : 135;
+          blendProfilesFromCartas.push({
+            name: bName,
+            category: cat,
+            costPerCupBrl: cost,
+            suggestedPriceBrl: price,
+            netProfitPerCupBrl: net,
+            marginPct: (net / price) * 100,
+            monthlyCups: cups,
+            monthlyRevenueBrl: Math.round(cups * price),
+            monthlyProfitBrl: Math.round(cups * net),
+          });
+        });
+      });
+
+      blendProfilesFromCartas.sort((a, b) => b.monthlyProfitBrl - a.monthlyProfitBrl);
+      const totProf = blendProfilesFromCartas.reduce((s, b) => s + b.monthlyProfitBrl, 0) || 1;
+      const normalizedBlendProfiles = blendProfilesFromCartas.map((b) => ({
+        ...b,
+        profitSharePct: (b.monthlyProfitBrl / totProf) * 100,
+      }));
+
+      const { fileName, reportCode } = await downloadRelatorioFinanceiroEstabelecimentoPdf({
+        establishmentName: establishmentTitle,
+        partnerName: userProfile?.displayName || user?.name || user?.displayName || undefined,
+        segment: segments[0] || 'Hospitalidade & Alta Gastronomia',
+        city: userProfile?.city || undefined,
+        language,
+        clientLogoDataUrl,
+        cartasCount: kpis.cartasCount,
+        totalBlends: kpis.totalBlends,
+        approvedProposalsCount: kpis.approvedCount,
+        pendingProposalsCount: kpis.pendingCount,
+        inReviewProposalsCount: kpis.inReviewCount,
+        monthlyPotentialRevenue: currentMonthlyPotential,
+        monthlyGrossProfit: currentMonthlyGrossProfit,
+        cupsPerDay: suggestedCupsPerDay,
+        operatingDaysPerMonth: 30,
+        ticketPriceBrl: 16,
+        fixedMonthlyOverheadBrl: 650,
+        horizonMonths: 12,
+        revenueTrend,
+        blendProfiles:
+          normalizedBlendProfiles.length >= 3 ? normalizedBlendProfiles : undefined,
+        cartas: cartas.slice(0, 6).map((c) => {
+          const matched = findMatchingProposalForCarta(c, proposals);
+          const statusLabel =
+            c.statusProposta === 'aprovada' || matched?.status === 'concluido'
+              ? localize('Aprovada', 'Approved', 'Aprobada')
+              : c.statusProposta === 'em_analise' || matched?.status === 'em_atendimento'
+                ? localize('Em Análise', 'Under Review', 'En Análisis')
+                : localize('Pendente', 'Pending', 'Pendiente');
+          return {
+            name: c.name,
+            businessType: c.businessType,
+            itemCount: c.itemCount,
+            statusLabel,
+          };
+        }),
+        proposals: proposals.slice(0, 5).map((p) => ({
+          company: p.company,
+          statusLabel: getStatusMeta(p.status, localize).label,
+          interestLabel: p.interestType,
+          estimatedQuantity: p.estimatedQuantity,
+        })),
+        sourceContextLabel: localize(
+          'Portal B2B · Dashboard do Estabelecimento',
+          'B2B Portal · Establishment Dashboard',
+          'Portal B2B · Panel del Establecimiento'
+        ),
+      });
+
+      showFeedback(
+        'success',
+        localize(
+          `Relatório completo de rentabilidade exportado em PDF (${reportCode}).`,
+          `Full profitability & margin PDF report downloaded (${fileName}).`,
+          `Informe completo de rentabilidad exportado en PDF (${reportCode}).`
+        )
+      );
+    } catch (err: any) {
+      showFeedback(
+        'error',
+        err?.message ||
+          localize(
+            'Não foi possível gerar o relatório em PDF.',
+            'Failed to generate PDF report.',
+            'No se pudo generar el informe en PDF.'
+          )
+      );
+    } finally {
+      setExportingFinancialPdf(false);
+    }
+  }, [
+    cartas,
+    currentMonthlyGrossProfit,
+    currentMonthlyPotential,
+    establishmentTitle,
+    exportingFinancialPdf,
+    kpis,
+    language,
+    localize,
+    proposals,
+    resolveCartaBlends,
+    revenueTrend,
+    segments,
+    showFeedback,
+    user,
+    userProfile,
   ]);
 
   // If Auth isn't ready yet on compact view or no logged-in user on compact view, do not clutter Landing
@@ -1898,6 +2491,21 @@ function DashboardEstabelecimentoInner({
                 {' · '}
                 <span className="tabular-nums">{formatDateShort(latestProposal.createdAt, language)}</span>
               </span>
+            )}
+            {(firstApprovedCarta || firstApprovedProposal) && (
+              <button
+                type="button"
+                onClick={() => handleDownloadCertificadoCarta(firstApprovedCarta, firstApprovedProposal)}
+                disabled={Boolean(downloadingCertId)}
+                className="px-3.5 py-1.5 rounded-xl border border-[#C68A36] bg-[#C68A36]/12 hover:bg-[#C68A36]/22 text-[#8F5F14] dark:text-[#F3D78E] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <Award className="w-3.5 h-3.5 text-[#C68A36]" />
+                <span>
+                  {downloadingCertId
+                    ? localize('Gerando Certificado...', 'Generating Certificate...', 'Generando...')
+                    : localize('Certificado de Excelência', 'Certificate of Excellence', 'Certificado de Excelencia')}
+                </span>
+              </button>
             )}
             <button
               type="button"
@@ -2052,6 +2660,25 @@ function DashboardEstabelecimentoInner({
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
+                onClick={handleExportFinancialReportPdf}
+                disabled={loading || exportingFinancialPdf}
+                aria-label={localize(
+                  'Exportar relatório executivo de rentabilidade e margens em PDF',
+                  'Export executive profitability and margin report as PDF',
+                  'Exportar informe de rentabilidad y márgenes en PDF'
+                )}
+                className="px-3.5 py-2 rounded-xl border border-[#C68A36] bg-[#FAF4E8] dark:bg-[#261E14] hover:bg-[#F3E9D2] dark:hover:bg-[#31261A] text-xs font-semibold text-[#8B2635] dark:text-[#F3D78E] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <FileText className="w-3.5 h-3.5 text-[#C68A36]" />
+                <span>
+                  {exportingFinancialPdf
+                    ? localize('Gerando PDF...', 'Generating PDF...', 'Generando...')
+                    : localize('Relatório PDF', 'PDF Report', 'Informe PDF')}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => loadDashboardData()}
                 disabled={loading}
                 className="px-3 py-2 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#221C17] text-xs font-semibold text-[#1E1B18] dark:text-[#FAF8F5] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
@@ -2073,16 +2700,62 @@ function DashboardEstabelecimentoInner({
             </div>
           </div>
 
+          {/* Global Search Bar (Compact Home Dashboard) */}
+          <GlobalDashboardSearchBar
+            query={globalSearchQuery}
+            onQueryChange={handleGlobalSearchChange}
+            matchedOrdersCount={matchedOrdersCount}
+            totalOrdersCount={totalOrdersCount}
+            matchedBlendsCount={matchedCatalogBlends.length}
+            totalBlendsCount={catalogProducts.length}
+            language={language}
+            compact={true}
+            onJumpToOrders={() =>
+              document.getElementById('dashboard-historico-pedidos-anchor')?.scrollIntoView({ behavior: 'smooth' })
+            }
+            onJumpToCatalog={() =>
+              document.getElementById('dashboard-catalogo-blends-anchor')?.scrollIntoView({ behavior: 'smooth' })
+            }
+          />
+
           {/* Quick Commercial Proposal Status Strip (Pendente / Em Análise / Aprovada) */}
           {renderQuickProposalStatusOverview(true)}
 
           {/* Compact Table of Created Tea Menus (Data | Nome da Carta | Status da Proposta) */}
           <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-serif-editorial text-lg font-bold text-[#1E1B18] dark:text-[#FAF8F5]">
-                {localize('Cartas de Chá Criadas (Firestore)', 'Created Tea Menus (Firestore)', 'Cartas de Té Creadas')}
-              </h3>
-              <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2">
+                <h3 className="font-serif-editorial text-lg font-bold text-[#1E1B18] dark:text-[#FAF8F5]">
+                  {localize('Cartas de Chá Criadas (Firestore)', 'Created Tea Menus (Firestore)', 'Cartas de Té Creadas')}
+                </h3>
+                {!loading && cartas.length > 0 && cartaSearch.trim() !== '' && (
+                  <span className="text-[11px] font-medium text-[#6E6659] dark:text-[#A89E90] tabular-nums">
+                    ({filteredCartas.length}/{cartas.length})
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {cartas.length > 0 && (
+                  <div className="relative min-w-[215px]">
+                    <Search className="w-3.5 h-3.5 text-[#8A8072] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={cartaSearch}
+                      onChange={(e) => setCartaSearch(e.target.value)}
+                      aria-label={localize(
+                        'Buscar cartas de chá por nome ou status da proposta',
+                        'Search tea menus by name or proposal status',
+                        'Buscar cartas de té por nombre o estado'
+                      )}
+                      placeholder={localize(
+                        'Buscar por nome ou status...',
+                        'Search by name or status...',
+                        'Buscar por nombre o estado...'
+                      )}
+                      className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#221C17] text-xs text-[#1E1B18] dark:text-[#FAF8F5] placeholder:text-[#8A8072] focus:outline-none focus:border-[#8B2635]"
+                    />
+                  </div>
+                )}
                 {cartas.length > 0 && (
                   <button
                     type="button"
@@ -2163,6 +2836,26 @@ function DashboardEstabelecimentoInner({
                   {localize('Criar Primeira Carta', 'Create First Menu', 'Crear Primera Carta')}
                 </button>
               </div>
+            ) : filteredCartas.length === 0 ? (
+              <div className="rounded-xl bg-[#FAF7F2] dark:bg-[#221C17] border border-dashed border-[#DFD2BF] dark:border-[#3A3027] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs text-[#6E6659] dark:text-[#A89E90]">
+                  {localize(
+                    'Nenhuma carta encontrada para o termo buscado. Tente outro nome ou status (Pendente, Em Análise, Aprovada).',
+                    'No tea menus match your search. Try another menu name or proposal status.',
+                    'Ninguna carta coincide con la búsqueda.'
+                  )}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCartaSearch('');
+                    setCartaSegmentFilter('all');
+                  }}
+                  className="px-3.5 py-1.5 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#1A1613] text-xs font-semibold text-[#1E1B18] dark:text-[#FAF8F5] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {localize('Limpar busca', 'Clear search', 'Limpiar búsqueda')}
+                </button>
+              </div>
             ) : (
               <div className="overflow-x-auto rounded-xl border border-[#E5DACB] dark:border-[#352C23]">
                 <table className="w-full text-left border-collapse text-xs">
@@ -2175,7 +2868,7 @@ function DashboardEstabelecimentoInner({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EDE3D5] dark:divide-[#2E251D] bg-white dark:bg-[#1A1613]">
-                    {cartas.slice(0, 5).map((carta) => {
+                    {(cartaSearch.trim() ? filteredCartas : filteredCartas.slice(0, 5)).map((carta) => {
                       const matched = findMatchingProposalForCarta(carta, proposals);
                       const statusMeta = matched ? getStatusMeta(matched.status, localize) : null;
                       return (
@@ -2225,19 +2918,41 @@ function DashboardEstabelecimentoInner({
                             )}
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
-                            <button
-                              type="button"
-                              disabled={loadingCuratorCartaId === carta.id}
-                              onClick={() => handleOpenCartaInCurator(carta)}
-                              className="px-3 py-1 rounded-lg bg-[#FAF7F2] dark:bg-[#221C17] border border-[#DFD2BF] dark:border-[#3A3027] hover:border-[#8B2635] text-[11px] font-semibold text-[#1E1B18] dark:text-[#FAF8F5] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                            >
-                              <PencilLine className="w-3 h-3 text-[#8B2635] dark:text-[#E88E9B]" />
-                              <span>
-                                {loadingCuratorCartaId === carta.id
-                                  ? localize('Carregando...', 'Loading...', 'Cargando...')
-                                  : localize('Editar no Curador', 'Edit in Curator', 'Editar')}
-                              </span>
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {isCartaApproved(carta) && (
+                                <button
+                                  type="button"
+                                  disabled={downloadingCertId === carta.id}
+                                  onClick={() => handleDownloadCertificadoCarta(carta, matched)}
+                                  title={localize(
+                                    'Baixar Certificado Parceiro Talchá de Excelência (PDF)',
+                                    'Download Talchá Partner of Excellence Certificate (PDF)',
+                                    'Descargar Certificado de Excelencia (PDF)'
+                                  )}
+                                  className="px-2.5 py-1 rounded-lg border border-[#C68A36] bg-[#C68A36]/12 hover:bg-[#C68A36]/22 text-[11px] font-semibold text-[#8F5F14] dark:text-[#F3D78E] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                                >
+                                  <Award className="w-3 h-3 text-[#C68A36]" />
+                                  <span>
+                                    {downloadingCertId === carta.id
+                                      ? localize('Gerando...', 'Generating...', 'Generando...')
+                                      : localize('Certificado', 'Certificate', 'Certificado')}
+                                  </span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={loadingCuratorCartaId === carta.id}
+                                onClick={() => handleOpenCartaInCurator(carta)}
+                                className="px-3 py-1 rounded-lg bg-[#FAF7F2] dark:bg-[#221C17] border border-[#DFD2BF] dark:border-[#3A3027] hover:border-[#8B2635] text-[11px] font-semibold text-[#1E1B18] dark:text-[#FAF8F5] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                              >
+                                <PencilLine className="w-3 h-3 text-[#8B2635] dark:text-[#E88E9B]" />
+                                <span>
+                                  {loadingCuratorCartaId === carta.id
+                                    ? localize('Carregando...', 'Loading...', 'Cargando...')
+                                    : localize('Editar no Curador', 'Edit in Curator', 'Editar')}
+                                </span>
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2248,6 +2963,39 @@ function DashboardEstabelecimentoInner({
             )}
           </div>
         </div>
+
+        <HistoricoPedidosDashboard
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          establishmentName={establishmentTitle}
+          requesterName={userProfile?.displayName || user?.name || user?.email || 'Parceiro B2B'}
+          language={language}
+          compact={true}
+          loadingParent={loading}
+          externalSearchQuery={globalSearchQuery}
+          onMatchedCountChange={handleOrdersCountChange}
+          onClearExternalSearch={() => handleGlobalSearchChange('')}
+          onStatusFeedback={showFeedback}
+          onOpenLeadModal={(interestType, recommendedTeaName) =>
+            onOpenLeadModal((interestType as LeadInterestType) || 'proposta', recommendedTeaName)
+          }
+        />
+
+        <CatalogoBlendsDashboardSection
+          searchQuery={globalSearchQuery}
+          onClearSearch={() => handleGlobalSearchChange('')}
+          language={language}
+          establishmentName={establishmentTitle}
+          requesterName={userProfile?.displayName || user?.name || user?.email || 'Parceiro B2B'}
+          compact={true}
+          products={catalogProducts}
+          onStatusFeedback={showFeedback}
+          onOpenLeadModal={(interestType, recommendedTeaName) =>
+            onOpenLeadModal((interestType as LeadInterestType) || 'experimentar', recommendedTeaName)
+          }
+          onOpenFullCatalog={onOpenCatalog}
+        />
       </section>
     );
   }
@@ -2325,6 +3073,25 @@ function DashboardEstabelecimentoInner({
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>{localize('Sincronizar Firestore', 'Sync Firestore', 'Sincronizar')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportFinancialReportPdf}
+              disabled={loading || exportingFinancialPdf}
+              title={localize(
+                'Exportar relatório completo de rentabilidade, margens e gráficos em PDF',
+                'Export full profitability, margins & charts report in PDF',
+                'Exportar informe completo de rentabilidad y márgenes en PDF'
+              )}
+              className="px-3.5 py-2 rounded-xl border border-[#C68A36] bg-[#FAF4E8] dark:bg-[#261E14] hover:bg-[#F3E9D2] dark:hover:bg-[#31261A] text-xs font-semibold text-[#8B2635] dark:text-[#F3D78E] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+            >
+              <FileText className="w-3.5 h-3.5 text-[#C68A36]" />
+              <span>
+                {exportingFinancialPdf
+                  ? localize('Gerando PDF...', 'Generating PDF...', 'Generando PDF...')
+                  : localize('Relatório Rentabilidade (PDF)', 'Profitability Report (PDF)', 'Informe Rentabilidad (PDF)')}
+              </span>
             </button>
 
             <button
@@ -2444,8 +3211,31 @@ function DashboardEstabelecimentoInner({
         )}
       </div>
 
+      {/* ── Top Global Search Bar (Instant Filter: Order History + Catalog Blends) ── */}
+      <GlobalDashboardSearchBar
+        query={globalSearchQuery}
+        onQueryChange={handleGlobalSearchChange}
+        matchedOrdersCount={matchedOrdersCount}
+        totalOrdersCount={totalOrdersCount}
+        matchedBlendsCount={matchedCatalogBlends.length}
+        totalBlendsCount={catalogProducts.length}
+        language={language}
+        onJumpToOrders={() => {
+          setActiveTab('pedidos');
+          setTimeout(() => {
+            document.getElementById('dashboard-historico-pedidos-anchor')?.scrollIntoView({ behavior: 'smooth' });
+          }, 40);
+        }}
+        onJumpToCatalog={() => {
+          setActiveTab('catalogo');
+          setTimeout(() => {
+            document.getElementById('dashboard-catalogo-blends-anchor')?.scrollIntoView({ behavior: 'smooth' });
+          }, 40);
+        }}
+      />
+
       {/* ── Visualização Rápida do Status da Proposta Comercial (Pendente / Em Análise / Aprovada) ── */}
-      {renderQuickProposalStatusOverview(false)}
+      {!globalSearchQuery.trim() && renderQuickProposalStatusOverview(false)}
 
       {/* ── Segmented Section View Switcher ───────────────────────────────── */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2506,6 +3296,45 @@ function DashboardEstabelecimentoInner({
           >
             {localize('Propostas Comerciais', 'Proposals', 'Propuestas')} ({proposals.length})
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'pedidos'}
+            onClick={() => setActiveTab('pedidos')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
+              activeTab === 'pedidos'
+                ? 'bg-[#8B2635] text-white'
+                : 'text-[#5C564D] dark:text-[#C2B8AA] hover:text-[#1E1B18] dark:hover:text-white'
+            }`}
+          >
+            {localize('Histórico de Pedidos', 'Order History', 'Historial de Pedidos')} ({globalSearchQuery.trim() ? matchedOrdersCount : totalOrdersCount})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'catalogo'}
+            onClick={() => setActiveTab('catalogo')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
+              activeTab === 'catalogo'
+                ? 'bg-[#2E6B34] text-white'
+                : 'text-[#5C564D] dark:text-[#C2B8AA] hover:text-[#1E1B18] dark:hover:text-white'
+            }`}
+          >
+            {localize('Catálogo de Blends', 'Blend Catalog', 'Catálogo de Blends')} ({globalSearchQuery.trim() ? matchedCatalogBlends.length : catalogProducts.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'lembretes'}
+            onClick={() => setActiveTab('lembretes')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'lembretes'
+                ? 'bg-[#8B2635] text-white'
+                : 'text-[#5C564D] dark:text-[#C2B8AA] hover:text-[#1E1B18] dark:hover:text-white'
+            }`}
+          >
+            {localize('Lembretes Sazonais', 'Seasonal Alerts', 'Recordatorios')}
+          </button>
         </div>
 
         <div className="text-xs text-[#6E6659] dark:text-[#A89E90] tabular-nums">
@@ -2517,10 +3346,50 @@ function DashboardEstabelecimentoInner({
         </div>
       </div>
 
+      {/* ── Instant Global Search Results Dock (Shown immediately under top search bar when searching on Overview/other tabs) ── */}
+      {globalSearchQuery.trim() !== '' &&
+        activeTab !== 'pedidos' &&
+        activeTab !== 'catalogo' && (
+          <div className="space-y-6">
+            <HistoricoPedidosDashboard
+              uid={firebaseUser?.uid || user?.uid}
+              emailVerified={Boolean(firebaseUser?.emailVerified)}
+              isAdmin={user?.role === 'admin'}
+              establishmentName={establishmentTitle}
+              requesterName={userProfile?.displayName || user?.name || user?.email || 'Parceiro B2B'}
+              language={language}
+              compact={false}
+              loadingParent={loading}
+              externalSearchQuery={globalSearchQuery}
+              onMatchedCountChange={handleOrdersCountChange}
+              onClearExternalSearch={() => handleGlobalSearchChange('')}
+              onStatusFeedback={showFeedback}
+              onOpenLeadModal={(interestType, recommendedTeaName) =>
+                onOpenLeadModal((interestType as LeadInterestType) || 'proposta', recommendedTeaName)
+              }
+            />
+
+            <CatalogoBlendsDashboardSection
+              searchQuery={globalSearchQuery}
+              onClearSearch={() => handleGlobalSearchChange('')}
+              language={language}
+              establishmentName={establishmentTitle}
+              requesterName={userProfile?.displayName || user?.name || user?.email || 'Parceiro B2B'}
+              compact={false}
+              products={catalogProducts}
+              onStatusFeedback={showFeedback}
+              onOpenLeadModal={(interestType, recommendedTeaName) =>
+                onOpenLeadModal((interestType as LeadInterestType) || 'experimentar', recommendedTeaName)
+              }
+              onOpenFullCatalog={onOpenCatalog}
+            />
+          </div>
+        )}
+
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* RECHARTS: TENDÊNCIA DE RECEITA POTENCIAL MENSAL (HISTÓRICO cartas_cha) */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {activeTab === 'overview' && (
+      {activeTab === 'overview' && !globalSearchQuery.trim() && (
         <section
           aria-labelledby="heading-tendencia-receita"
           className="rounded-2xl bg-white dark:bg-[#1A1613] border border-[#E5DACB] dark:border-[#352C23] p-5 sm:p-6 space-y-4"
@@ -2556,31 +3425,52 @@ function DashboardEstabelecimentoInner({
               </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 shrink-0">
-              <div className="rounded-xl border border-[#EDE3D5] dark:border-[#322921] bg-[#FAF7F2] dark:bg-[#221C17] px-3.5 py-2.5">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[#70675A] dark:text-[#A89E90] block">
-                  {localize('Potencial Mensal', 'Monthly Potential', 'Potencial Mensual')}
-                </span>
-                {loading ? (
-                  <div className="h-6 w-24 mt-1 rounded bg-gray-300 dark:bg-neutral-700 animate-pulse" />
-                ) : (
-                  <span className="font-serif-editorial text-lg sm:text-xl font-bold text-[#8B2635] dark:text-[#E88E9B] tabular-nums">
-                    {formatBrlCurrency(currentMonthlyPotential)}
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3 shrink-0">
+              <div className="grid grid-cols-2 gap-3 shrink-0">
+                <div className="rounded-xl border border-[#EDE3D5] dark:border-[#322921] bg-[#FAF7F2] dark:bg-[#221C17] px-3.5 py-2.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#70675A] dark:text-[#A89E90] block">
+                    {localize('Potencial Mensal', 'Monthly Potential', 'Potencial Mensual')}
                   </span>
-                )}
-              </div>
-              <div className="rounded-xl border border-[#2E6B34]/25 bg-[#2E6B34]/8 dark:bg-[#2E6B34]/18 px-3.5 py-2.5">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[#235428] dark:text-[#7FE08A] block">
-                  {localize('Margem Bruta (~89%)', 'Gross Margin (~89%)', 'Margen Bruto (~89%)')}
-                </span>
-                {loading ? (
-                  <div className="h-6 w-24 mt-1 rounded bg-gray-300 dark:bg-neutral-700 animate-pulse" />
-                ) : (
-                  <span className="font-serif-editorial text-lg sm:text-xl font-bold text-[#235428] dark:text-[#7FE08A] tabular-nums">
-                    {formatBrlCurrency(currentMonthlyGrossProfit)}
+                  {loading ? (
+                    <div className="h-6 w-24 mt-1 rounded bg-gray-300 dark:bg-neutral-700 animate-pulse" />
+                  ) : (
+                    <span className="font-serif-editorial text-lg sm:text-xl font-bold text-[#8B2635] dark:text-[#E88E9B] tabular-nums">
+                      {formatBrlCurrency(currentMonthlyPotential)}
+                    </span>
+                  )}
+                </div>
+                <div className="rounded-xl border border-[#2E6B34]/25 bg-[#2E6B34]/8 dark:bg-[#2E6B34]/18 px-3.5 py-2.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#235428] dark:text-[#7FE08A] block">
+                    {localize('Margem Bruta (~89%)', 'Gross Margin (~89%)', 'Margen Bruto (~89%)')}
                   </span>
-                )}
+                  {loading ? (
+                    <div className="h-6 w-24 mt-1 rounded bg-gray-300 dark:bg-neutral-700 animate-pulse" />
+                  ) : (
+                    <span className="font-serif-editorial text-lg sm:text-xl font-bold text-[#235428] dark:text-[#7FE08A] tabular-nums">
+                      {formatBrlCurrency(currentMonthlyGrossProfit)}
+                    </span>
+                  )}
+                </div>
               </div>
+
+              <button
+                type="button"
+                onClick={handleExportFinancialReportPdf}
+                disabled={loading || exportingFinancialPdf}
+                aria-label={localize(
+                  'Exportar relatório completo de rentabilidade com gráficos em PDF',
+                  'Export full profitability report with charts as PDF',
+                  'Exportar informe completo de rentabilidad con gráficos en PDF'
+                )}
+                className="px-3.5 py-2.5 rounded-xl border border-[#C68A36] bg-[#FAF4E8] dark:bg-[#261E14] hover:bg-[#F3E9D2] dark:hover:bg-[#31261A] text-xs font-semibold text-[#8B2635] dark:text-[#F3D78E] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <FileText className="w-3.5 h-3.5 text-[#C68A36]" />
+                <span>
+                  {exportingFinancialPdf
+                    ? localize('Gerando PDF...', 'Generating PDF...', 'Generando...')
+                    : localize('Exportar Relatório PDF', 'Export PDF Report', 'Exportar Informe PDF')}
+                </span>
+              </button>
             </div>
           </div>
 
@@ -2684,6 +3574,181 @@ function DashboardEstabelecimentoInner({
       )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* RECHARTS: ECONOMIA ANUAL ESTIMADA AO CONVERTER O CARDÁPIO PARA TALCHÁ */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'overview' && !globalSearchQuery.trim() && (
+        <GraficoEconomiaAnualDashboard
+          cartasCount={kpis.cartasCount}
+          totalBlends={kpis.totalBlends}
+          establishmentName={establishmentTitle}
+          loading={loading}
+          language={language}
+          onStatusFeedback={showFeedback}
+          onOpenCarta={() => onOpenCarta()}
+          onOpenLeadModal={(interestType, note) =>
+            onOpenLeadModal((interestType as LeadInterestType) || 'proposta', note)
+          }
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* RECHARTS: TENDÊNCIA MENSAL DE VENDAS COMPARANDO ESTABELECIMENTOS      */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'overview' && !globalSearchQuery.trim() && (
+        <TendenciaVendasEstabelecimentosChart
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          cartas={cartas}
+          establishmentName={establishmentTitle}
+          loadingParent={loading}
+          language={language}
+          onStatusFeedback={showFeedback}
+          onOpenCarta={() => onOpenCarta()}
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* RECHARTS: PROJEÇÃO DE LUCRO MENSAL VS. CUSTO OPERACIONAL B2B          */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'overview' && !globalSearchQuery.trim() && (
+        <ProjecaoLucroCustoOperacionalChart
+          cartasCount={kpis.cartasCount}
+          totalBlends={kpis.totalBlends}
+          establishmentName={establishmentTitle}
+          loading={loading}
+          language={language}
+          onStatusFeedback={showFeedback}
+          onOpenLeadModal={(interestType, note) =>
+            onOpenLeadModal((interestType as LeadInterestType) || 'proposta', note)
+          }
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* RECHARTS: PROPORÇÃO CHÁS MAIS LUCRATIVOS VS. VOLUME MENSAL (ROSCA)    */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'overview' && !globalSearchQuery.trim() && (
+        <ProporcaoChasLucrativosChart
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          cartas={cartas}
+          establishmentName={establishmentTitle}
+          loadingParent={loading}
+          language={language}
+          onStatusFeedback={showFeedback}
+          onOpenCarta={() => onOpenCarta()}
+          onOpenLeadModal={(interestType, note) =>
+            onOpenLeadModal((interestType as LeadInterestType) || 'proposta', note)
+          }
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* FIREBASE CLOUD MESSAGING: ALERTAS PUSH DE ESTOQUE & NOVOS BLENDS      */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'overview' && !globalSearchQuery.trim() && (
+        <FcmPushAlertsCard
+          uid={firebaseUser?.uid || user?.uid}
+          language={language}
+          onStatusFeedback={showFeedback}
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* CALENDÁRIO SAZONAL DE BLENDS SELECIONADOS (PRIORIDADE & ATRAÇÃO B2B)  */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {((activeTab === 'overview' && !globalSearchQuery.trim()) || activeTab === 'lembretes') && (
+        <CalendarioSazonalBlendsDashboard
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          cartas={cartas}
+          catalogProducts={catalogProducts}
+          resolveCartaBlends={resolveCartaBlends}
+          establishmentName={establishmentTitle}
+          loading={loading}
+          language={language}
+          onStatusFeedback={showFeedback}
+          onOpenCarta={() => onOpenCarta()}
+          onJumpToReminderScheduler={(blendId, blendName) => {
+            window.dispatchEvent(
+              new CustomEvent('talcha_prefill_seasonal_reminder', {
+                detail: { blendId, blendName },
+              })
+            );
+            const targetEl = document.getElementById('seasonal-push-scheduler-section');
+            if (targetEl) {
+              targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+          }}
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* FIREBASE SCHEDULER: AGENDAMENTO DE LEMBRETES SAZONAIS (PUSH)          */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {((activeTab === 'overview' && !globalSearchQuery.trim()) || activeTab === 'lembretes') && (
+        <SeasonalPushSchedulerCard
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          establishmentName={establishmentTitle}
+          catalogProducts={catalogProducts}
+          language={language}
+          compact={activeTab === 'overview'}
+          onStatusFeedback={showFeedback}
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* HISTÓRICO DE PEDIDOS: SOLICITAÇÕES DE REPOSIÇÃO DE ESTOQUE B2B        */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {((activeTab === 'overview' && !globalSearchQuery.trim()) || activeTab === 'pedidos') && (
+        <HistoricoPedidosDashboard
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          establishmentName={establishmentTitle}
+          requesterName={userProfile?.displayName || user?.name || user?.email || 'Parceiro B2B'}
+          language={language}
+          compact={activeTab === 'overview'}
+          loadingParent={loading}
+          externalSearchQuery={globalSearchQuery}
+          onMatchedCountChange={handleOrdersCountChange}
+          onClearExternalSearch={() => handleGlobalSearchChange('')}
+          onStatusFeedback={showFeedback}
+          onOpenLeadModal={(interestType, recommendedTeaName) =>
+            onOpenLeadModal((interestType as LeadInterestType) || 'proposta', recommendedTeaName)
+          }
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* CATÁLOGO DE BLENDS DISPONÍVEIS NO DASHBOARD                           */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {((activeTab === 'overview' && !globalSearchQuery.trim()) || activeTab === 'catalogo') && (
+        <CatalogoBlendsDashboardSection
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          searchQuery={globalSearchQuery}
+          onClearSearch={() => handleGlobalSearchChange('')}
+          language={language}
+          establishmentName={establishmentTitle}
+          requesterName={userProfile?.displayName || user?.name || user?.email || 'Parceiro B2B'}
+          compact={activeTab === 'overview'}
+          products={catalogProducts}
+          onStatusFeedback={showFeedback}
+          onOpenLeadModal={(interestType, recommendedTeaName) =>
+            onOpenLeadModal((interestType as LeadInterestType) || 'experimentar', recommendedTeaName)
+          }
+          onOpenFullCatalog={onOpenCatalog}
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
       {/* SECTION 1: HISTÓRICO DE CARTAS DE CHÁ CRIADAS (DATA · NOME · STATUS) */}
       {/* ───────────────────────────────────────────────────────────────────── */}
       {(activeTab === 'overview' || activeTab === 'cartas') && (
@@ -2710,13 +3775,22 @@ function DashboardEstabelecimentoInner({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
-              <div className="relative flex-1 sm:flex-initial min-w-[210px]">
+              <div className="relative flex-1 sm:flex-initial min-w-[230px]">
                 <Search className="w-3.5 h-3.5 text-[#8A8072] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="search"
                   value={cartaSearch}
                   onChange={(e) => setCartaSearch(e.target.value)}
-                  placeholder={localize('Buscar carta ou estabelecimento...', 'Search menu or venue...', 'Buscar carta...')}
+                  aria-label={localize(
+                    'Buscar cartas de chá por nome ou status da proposta',
+                    'Search tea menus by name or proposal status',
+                    'Buscar cartas de té por nombre o estado'
+                  )}
+                  placeholder={localize(
+                    'Buscar por nome da carta ou status...',
+                    'Search by menu name or status...',
+                    'Buscar por nombre o estado...'
+                  )}
                   className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#221C17] text-xs text-[#1E1B18] dark:text-[#FAF8F5] placeholder:text-[#8A8072] focus:outline-none focus:border-[#8B2635]"
                 />
               </div>
@@ -3079,7 +4153,76 @@ function DashboardEstabelecimentoInner({
                                 className="w-full px-3 py-1.5 rounded-lg border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#221C17] text-xs text-[#1E1B18] dark:text-[#FAF8F5]"
                               />
                             </label>
-                            <div className="flex items-center gap-2">
+                            {resolvedItems.length > 0 && (
+                              <div className="p-3 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#221C17] space-y-2">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-[#8B2635] dark:text-[#F3D78E] block">
+                                  {localize(
+                                    'Dicas de Harmonização por Blend (notas curtas ao lado no PDF)',
+                                    'Pairing Tips per Blend (short notes printed beside each blend in PDF)',
+                                    'Notas de Maridaje por Blend (junto a cada blend en el PDF)'
+                                  )}
+                                </span>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                  {resolvedItems.map((it, idx) => {
+                                    const bId = it.blend?.id || String(idx);
+                                    const locP = it.blend
+                                      ? catalog.localizeProduct(it.blend, language)
+                                      : it.blend;
+                                    const bName = locP?.name || it.blend?.name || `Blend ${idx + 1}`;
+                                    const val = resolveBlendPairingTip(
+                                      editCartaDicas,
+                                      bId,
+                                      it.blend?.name || bName
+                                    );
+                                    return (
+                                      <label key={bId} className="block space-y-1">
+                                        <span className="text-[10.5px] font-semibold text-[#4F4639] dark:text-[#C7BFB2] truncate block">
+                                          {bName}
+                                        </span>
+                                        <input
+                                          type="text"
+                                          maxLength={180}
+                                          value={val}
+                                          onChange={(e) => {
+                                            const nextVal = e.target.value;
+                                            setEditCartaDicas((prev) => {
+                                              const next = { ...prev };
+                                              if (it.blend?.name && it.blend.name !== bId) {
+                                                delete next[it.blend.name];
+                                              }
+                                              if (bName !== bId) {
+                                                delete next[bName];
+                                              }
+                                              if (nextVal) {
+                                                next[bId] = nextVal;
+                                              } else {
+                                                delete next[bId];
+                                              }
+                                              return next;
+                                            });
+                                          }}
+                                          placeholder={
+                                            locP?.foodPairings?.[0]
+                                              ? localize(
+                                                  `Ex: Ideal com ${locP.foodPairings[0]}`,
+                                                  `Ex: Ideal with ${locP.foodPairings[0]}`,
+                                                  `Ej: Ideal con ${locP.foodPairings[0]}`
+                                                )
+                                              : localize(
+                                                  'Ex: Combina com tortinha de limão ou brie',
+                                                  'Ex: Pairs well with lemon tart or brie',
+                                                  'Ej: Combina con tarta de limón'
+                                                )
+                                          }
+                                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#191512] text-xs text-[#1E1B18] dark:text-[#FAF8F5]"
+                                        />
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
                                 onClick={() => handleSaveCartaEdit(carta)}
@@ -3089,6 +4232,38 @@ function DashboardEstabelecimentoInner({
                                 {savingCartaId === carta.id
                                   ? localize('Salvando...', 'Saving...', 'Guardando...')
                                   : localize('Salvar no Firestore', 'Save to Firestore', 'Guardar')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewCarta({
+                                    ...carta,
+                                    name: storage.sanitizeText(editCartaName, 140, carta.name || 'Carta Personalizada'),
+                                    establishmentName: storage.sanitizeText(editCartaVenue, 150, carta.establishmentName || ''),
+                                    serviceFormat: storage.sanitizeText(editCartaService, 160, carta.serviceFormat || ''),
+                                    menuHighlights: storage.sanitizeText(editCartaHighlights, 500, carta.menuHighlights || ''),
+                                    dicasHarmonizacao: sanitizeDicasMap(editCartaDicas),
+                                  })
+                                }
+                                className="px-3 py-1.5 rounded-lg border border-[#C68A36]/70 bg-white dark:bg-[#1A1613] hover:bg-[#FAF4E8] dark:hover:bg-[#261E14] text-xs font-semibold text-[#8B2635] dark:text-[#F3D78E] inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5 text-[#C68A36]" />
+                                <span>
+                                  {localize('Prévia / PDF com Dicas', 'Preview / PDF with Tips', 'Vista / PDF con Notas')}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleShareCarta(carta, resolvedItems)}
+                                disabled={sharingCartaId === carta.id}
+                                className="px-3 py-1.5 rounded-lg border border-[#C68A36] bg-[#FAF4E8] dark:bg-[#261E14] text-xs font-semibold text-[#8B2635] dark:text-[#F3D78E] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                              >
+                                <Share2 className="w-3.5 h-3.5 text-[#C68A36]" />
+                                <span>
+                                  {sharingCartaId === carta.id
+                                    ? localize('Gerando Link...', 'Generating Link...', 'Generando...')
+                                    : localize('Compartilhar Link', 'Share Link', 'Compartir Enlace')}
+                                </span>
                               </button>
                               <button
                                 type="button"
@@ -3189,6 +4364,12 @@ function DashboardEstabelecimentoInner({
                                         {it.roleInMenu}
                                         {locP?.foodPairings?.[0] ? ` · ${locP.foodPairings[0]}` : ''}
                                       </p>
+                                      {it.pairingTip && (
+                                        <p className="text-[11px] font-medium text-[#8B2635] dark:text-[#F3D78E] mt-1">
+                                          {localize('Dica de Harmonização:', 'Pairing Tip:', 'Maridaje:')}{' '}
+                                          {it.pairingTip}
+                                        </p>
+                                      )}
                                     </div>
 
                                     <div className="shrink-0 inline-flex items-center gap-1.5 text-[11px] font-medium text-[#2E6B34] dark:text-[#7FE08A] tabular-nums">
@@ -3230,6 +4411,36 @@ function DashboardEstabelecimentoInner({
                               </span>
                             </button>
 
+                            {isCartaApproved(carta) ? (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadCertificadoCarta(carta, matchedProposal)}
+                                disabled={downloadingCertId === carta.id}
+                                className="px-3 py-1.5 rounded-lg border border-[#C68A36] bg-[#C68A36]/14 hover:bg-[#C68A36]/24 text-xs font-semibold text-[#8F5F14] dark:text-[#F3D78E] inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+                              >
+                                <Award className="w-3.5 h-3.5 text-[#C68A36]" />
+                                <span>
+                                  {downloadingCertId === carta.id
+                                    ? localize('Gerando...', 'Generating...', 'Generando...')
+                                    : localize('Certificado de Excelência', 'Certificate of Excellence', 'Certificado de Excelencia')}
+                                </span>
+                              </button>
+                            ) : (
+                              <span
+                                title={localize(
+                                  'Liberado automaticamente após aprovação comercial da carta',
+                                  'Unlocked automatically once this tea menu proposal is approved',
+                                  'Disponible tras la aprobación comercial de la carta'
+                                )}
+                                className="px-3 py-1.5 rounded-lg border border-dashed border-[#DFD2BF] dark:border-[#3A3027] text-xs font-medium text-[#8A8072] dark:text-[#9E9487] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                              >
+                                <Award className="w-3.5 h-3.5 opacity-60" />
+                                <span>
+                                  {localize('Certificado após aprovação', 'Certificate on approval', 'Certificado tras aprobación')}
+                                </span>
+                              </span>
+                            )}
+
                             {carta.source === 'local' && firebaseUser?.emailVerified && (
                               <button
                                 type="button"
@@ -3265,6 +4476,20 @@ function DashboardEstabelecimentoInner({
                             >
                               <Copy className="w-3.5 h-3.5" />
                               <span>{localize('Duplicar', 'Duplicate', 'Duplicar')}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleShareCarta(carta, resolvedItems)}
+                              disabled={sharingCartaId === carta.id}
+                              className="px-3 py-1.5 rounded-lg border border-[#C68A36] bg-[#FAF4E8] dark:bg-[#261E14] hover:bg-[#F3E9D2] dark:hover:bg-[#31261A] text-xs font-semibold text-[#8B2635] dark:text-[#F3D78E] inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+                            >
+                              <Share2 className="w-3.5 h-3.5 text-[#C68A36]" />
+                              <span>
+                                {sharingCartaId === carta.id
+                                  ? localize('Gerando Link...', 'Generating Link...', 'Generando...')
+                                  : localize('Compartilhar Link', 'Share Link', 'Compartir Enlace')}
+                              </span>
                             </button>
 
                             <button
@@ -3305,6 +4530,63 @@ function DashboardEstabelecimentoInner({
                             </div>
                           )}
                         </div>
+
+                        {sharedLinksMap[carta.id] && (
+                          <div className="p-3.5 rounded-xl bg-white dark:bg-[#1A1613] border border-[#C68A36]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-[#2E6B34] dark:text-[#7FE08A] block">
+                                {sharedLinksMap[carta.id].syncedToCloud
+                                  ? localize(
+                                      'Link Exclusivo Ativo na Nuvem (Somente Leitura)',
+                                      'Active Cloud Share Link (Read-Only)',
+                                      'Enlace Activo en la Nube (Solo Lectura)'
+                                    )
+                                  : localize(
+                                      'Link Exclusivo Gerado (Visualização Local)',
+                                      'Generated Share Link (Local View)',
+                                      'Enlace Generado (Vista Local)'
+                                    )}
+                              </span>
+                              <p className="font-mono text-[11px] text-[#5C564D] dark:text-[#C7BFB2] truncate">
+                                {sharedLinksMap[carta.id].shareUrl}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const ok = await copyShareUrlToClipboard(sharedLinksMap[carta.id].shareUrl);
+                                  if (ok) {
+                                    setCopiedShareId(carta.id);
+                                    setTimeout(() => {
+                                      setCopiedShareId((curr) => (curr === carta.id ? null : curr));
+                                    }, 3000);
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#241E19] font-semibold text-[#1E1B18] dark:text-[#FAF8F5] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              >
+                                {copiedShareId === carta.id ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-[#2E6B34]" />
+                                    <span>{localize('Copiado!', 'Copied!', '¡Copiado!')}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5 text-[#8B2635]" />
+                                    <span>{localize('Copiar Link', 'Copy Link', 'Copiar Enlace')}</span>
+                                  </>
+                                )}
+                              </button>
+                              <a
+                                href={sharedLinksMap[carta.id].shareUrl}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#8B2635] text-white font-semibold inline-flex items-center gap-1 hover:bg-[#721F2B] whitespace-nowrap"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                                <span>{localize('Visualizar Carta', 'Open Menu', 'Ver Carta')}</span>
+                              </a>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </article>
@@ -3691,6 +4973,18 @@ function DashboardEstabelecimentoInner({
                             {formatDateTime(lead.updatedAt || lead.createdAt, language)}
                           </span>
                         </div>
+                        {lead.contactPreference && (
+                          <div className="sm:col-span-3">
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#70675A] dark:text-[#A89E90] block">
+                              {localize('Preferência de Contato', 'Preferred Contact Channel', 'Preferencia de Contacto')}
+                            </span>
+                            <span className="text-[#1E1B18] dark:text-[#FAF8F5] font-semibold">
+                              {lead.contactPreference === 'email'
+                                ? localize('E-mail Corporativo', 'Corporate Email', 'Correo Corporativo')
+                                : 'WhatsApp'}
+                            </span>
+                          </div>
+                        )}
                         {lead.notes && (
                           <div className="sm:col-span-3">
                             <span className="text-[11px] font-semibold uppercase tracking-wider text-[#70675A] dark:text-[#A89E90] block">
@@ -3848,6 +5142,7 @@ function DashboardEstabelecimentoInner({
             strategicRationale={tpl?.strategicRationale || ''}
             language={language}
             items={items}
+            dicasHarmonizacao={previewCarta.dicasHarmonizacao || {}}
             isDownloading={downloadingCartaId === previewCarta.id}
             onDownloadPdf={async (opts) => {
               if (downloadingCartaId) return;
@@ -3865,6 +5160,7 @@ function DashboardEstabelecimentoInner({
                   cartaSubtitle: tpl?.subtitle || '',
                   strategicRationale: tpl?.strategicRationale || '',
                   items,
+                  dicasHarmonizacao: previewCarta.dicasHarmonizacao || {},
                   language: opts.language,
                   theme: opts.theme,
                   mode: opts.mode,

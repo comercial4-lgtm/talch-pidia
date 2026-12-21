@@ -36,6 +36,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
+    function isValidShareId(id) {
+      return id is string && id.size() >= 8 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -85,6 +89,12 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidDicasMap(m) {
+      return m is map
+        && m.keys().size() <= 20
+        && (m.values().size() == 0 || (m.values()[0] is string && m.values()[0].size() <= 200));
+    }
+
     function isValidSavedCarta(data, userId, cartaId) {
       return data.keys().hasAll([
           'id', 'uid', 'ownerId', 'name', 'businessType', 'itemCount', 'createdAt', 'updatedAt'
@@ -92,7 +102,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'uid', 'ownerId', 'name', 'establishmentName', 'businessType',
           'audienceProfile', 'operatingHours', 'menuHighlights', 'serviceFormat',
-          'cartaTitle', 'itemCount', 'customBlendIds', 'createdAt', 'updatedAt'
+          'cartaTitle', 'itemCount', 'customBlendIds', 'dicasHarmonizacao', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.id == cartaId
@@ -120,6 +130,7 @@ service cloud.firestore {
           && data.customBlendIds.size() <= 20
           && (data.customBlendIds.size() == 0 || (data.customBlendIds[0] is string && data.customBlendIds[0].size() <= 80))
         ))
+        && (!data.keys().hasAny(['dicasHarmonizacao']) || isValidDicasMap(data.dicasHarmonizacao))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -131,7 +142,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'uid', 'ownerId', 'nome', 'estabelecimento', 'segmento',
-          'formatoServico', 'itensCount', 'blends', 'statusProposta',
+          'formatoServico', 'itensCount', 'blends', 'dicasHarmonizacao', 'statusProposta',
           'observacoes', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -156,8 +167,52 @@ service cloud.firestore {
           && data.blends.size() <= 20
           && (data.blends.size() == 0 || (data.blends[0] is string && data.blends[0].size() <= 80))
         ))
+        && (!data.keys().hasAny(['dicasHarmonizacao']) || isValidDicasMap(data.dicasHarmonizacao))
         && data.statusProposta in ['pendente', 'em_analise', 'aprovada']
         && (!data.keys().hasAny(['observacoes']) || (data.observacoes is string && data.observacoes.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedCarta(data, shareId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'ownerId', 'nome', 'segmento', 'itensCount',
+          'blends', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'ownerId', 'sourceCartaId', 'nome', 'estabelecimento',
+          'segmento', 'formatoServico', 'audienceProfile', 'operatingHours',
+          'menuHighlights', 'itensCount', 'blends', 'dicasHarmonizacao',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidShareId(data.id)
+        && data.id == shareId
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && (!data.keys().hasAny(['sourceCartaId']) || (data.sourceCartaId is string && data.sourceCartaId.size() <= 128))
+        && data.nome is string
+        && data.nome.size() >= 1
+        && data.nome.size() <= 140
+        && (!data.keys().hasAny(['estabelecimento']) || (data.estabelecimento is string && data.estabelecimento.size() <= 150))
+        && data.segmento is string
+        && data.segmento.size() >= 1
+        && data.segmento.size() <= 80
+        && (!data.keys().hasAny(['formatoServico']) || (data.formatoServico is string && data.formatoServico.size() <= 160))
+        && (!data.keys().hasAny(['audienceProfile']) || (data.audienceProfile is string && data.audienceProfile.size() <= 200))
+        && (!data.keys().hasAny(['operatingHours']) || (data.operatingHours is string && data.operatingHours.size() <= 120))
+        && (!data.keys().hasAny(['menuHighlights']) || (data.menuHighlights is string && data.menuHighlights.size() <= 500))
+        && (data.itensCount is int || data.itensCount is float)
+        && data.itensCount >= 1
+        && data.itensCount <= 20
+        && data.blends is list
+        && data.blends.size() >= 1
+        && data.blends.size() <= 20
+        && data.blends[0] is string
+        && data.blends[0].size() >= 1
+        && data.blends[0].size() <= 80
+        && (!data.keys().hasAny(['dicasHarmonizacao']) || isValidDicasMap(data.dicasHarmonizacao))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -170,7 +225,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'uid', 'ownerId', 'name', 'company', 'role', 'whatsapp',
           'email', 'city', 'estimatedQuantity', 'interestType',
-          'recommendedTeaName', 'notes', 'status', 'createdAt', 'updatedAt'
+          'recommendedTeaName', 'notes', 'contactPreference', 'status',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.id == leadId
@@ -194,7 +250,54 @@ service cloud.firestore {
         && data.interestType in ['proposta', 'experimentar', 'carta', 'especialista', 'evento']
         && (!data.keys().hasAny(['recommendedTeaName']) || (data.recommendedTeaName is string && data.recommendedTeaName.size() <= 160))
         && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 1000))
+        && (!data.keys().hasAny(['contactPreference']) || data.contactPreference in ['whatsapp', 'email'])
         && data.status in ['novo', 'em_atendimento', 'concluido']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStockReplenishment(data, orderId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'ownerId', 'orderNumber', 'establishmentName',
+          'requesterName', 'blendNames', 'totalTins', 'estimatedKg',
+          'priority', 'channel', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'ownerId', 'orderNumber', 'establishmentName',
+          'requesterName', 'blendNames', 'totalTins', 'estimatedKg',
+          'priority', 'channel', 'notes', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == orderId
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.orderNumber is string
+        && data.orderNumber.size() >= 3
+        && data.orderNumber.size() <= 40
+        && data.establishmentName is string
+        && data.establishmentName.size() >= 1
+        && data.establishmentName.size() <= 150
+        && data.requesterName is string
+        && data.requesterName.size() >= 1
+        && data.requesterName.size() <= 120
+        && data.blendNames is list
+        && data.blendNames.size() >= 1
+        && data.blendNames.size() <= 20
+        && data.blendNames[0] is string
+        && data.blendNames[0].size() >= 1
+        && data.blendNames[0].size() <= 100
+        && (data.totalTins is int || data.totalTins is float)
+        && data.totalTins >= 1
+        && data.totalTins <= 500
+        && (data.estimatedKg is int || data.estimatedKg is float)
+        && data.estimatedKg >= 0.25
+        && data.estimatedKg <= 250
+        && data.priority in ['normal', 'urgente']
+        && data.channel in ['dashboard', 'monitor_estoque', 'whatsapp']
+        && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 500))
+        && data.status in ['solicitado', 'em_separacao', 'em_transito', 'entregue', 'cancelado']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -218,6 +321,268 @@ service cloud.firestore {
         && data.resource.size() <= 160
         && data.severity in ['info', 'warn', 'error']
         && data.createdAt is timestamp;
+    }
+
+    function isValidPushSubscription(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'ownerId', 'enabled', 'seasonalStockAlerts',
+          'newBlendLaunches', 'permissionStatus', 'topics', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'ownerId', 'enabled', 'seasonalStockAlerts',
+          'newBlendLaunches', 'monthlyReorder', 'fcmToken',
+          'permissionStatus', 'topics', 'platform', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.enabled is bool
+        && data.seasonalStockAlerts is bool
+        && data.newBlendLaunches is bool
+        && (!data.keys().hasAny(['monthlyReorder']) || data.monthlyReorder is bool)
+        && (!data.keys().hasAny(['fcmToken']) || (data.fcmToken is string && data.fcmToken.size() <= 512))
+        && data.permissionStatus in ['default', 'granted', 'denied', 'unsupported']
+        && data.topics is list
+        && data.topics.size() <= 10
+        && (data.topics.size() == 0 || (data.topics[0] is string && data.topics[0].size() <= 64))
+        && (!data.keys().hasAny(['platform']) || (data.platform is string && data.platform.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCatalogSeasonal(data, blendId) {
+      return data.keys().hasAll([
+          'id', 'blendId', 'blendName', 'isSeasonal', 'startDate',
+          'endDate', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'blendId', 'blendName', 'isSeasonal', 'seasonLabel',
+          'startDate', 'endDate', 'notes', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == blendId
+        && isValidId(data.blendId)
+        && data.blendId == blendId
+        && data.blendName is string
+        && data.blendName.size() >= 1
+        && data.blendName.size() <= 120
+        && data.isSeasonal is bool
+        && (!data.keys().hasAny(['seasonLabel']) || (data.seasonLabel is string && data.seasonLabel.size() <= 80))
+        && data.startDate is string
+        && data.startDate.size() == 10
+        && data.startDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.endDate is string
+        && data.endDate.size() == 10
+        && data.endDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.endDate >= data.startDate
+        && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 240))
+        && isValidId(data.updatedByUid)
+        && data.updatedByUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSeasonalPushReminder(data, reminderId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'ownerId', 'targetScope', 'blendId', 'blendName',
+          'seasonStartDate', 'seasonEndDate', 'triggerType', 'scheduledDate',
+          'scheduledTime', 'scheduledForIso', 'recurrence', 'title', 'message',
+          'topic', 'status', 'dispatchCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'ownerId', 'targetScope', 'blendId', 'blendName',
+          'seasonLabel', 'seasonStartDate', 'seasonEndDate', 'triggerType',
+          'scheduledDate', 'scheduledTime', 'scheduledForIso', 'recurrence',
+          'title', 'message', 'topic', 'establishmentName', 'status',
+          'dispatchCount', 'lastDispatchedAtIso', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == reminderId
+        && isValidId(data.uid)
+        && isValidId(data.ownerId)
+        && data.targetScope in ['self', 'all_partners']
+        && isValidId(data.blendId)
+        && data.blendName is string
+        && data.blendName.size() >= 1
+        && data.blendName.size() <= 120
+        && (!data.keys().hasAny(['seasonLabel']) || (data.seasonLabel is string && data.seasonLabel.size() <= 80))
+        && data.seasonStartDate is string
+        && data.seasonStartDate.size() == 10
+        && data.seasonStartDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.seasonEndDate is string
+        && data.seasonEndDate.size() == 10
+        && data.seasonEndDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.seasonEndDate >= data.seasonStartDate
+        && data.triggerType in ['season_start', 'pre_season_7d', 'mid_season_restock', 'season_ending_7d', 'custom_date']
+        && data.scheduledDate is string
+        && data.scheduledDate.size() == 10
+        && data.scheduledDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.scheduledTime is string
+        && data.scheduledTime.size() == 5
+        && data.scheduledTime.matches('^\\d{2}:\\d{2}$')
+        && data.scheduledForIso is string
+        && data.scheduledForIso.size() >= 18
+        && data.scheduledForIso.size() <= 40
+        && data.recurrence in ['once', 'weekly', 'monthly']
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && data.message is string
+        && data.message.size() >= 1
+        && data.message.size() <= 400
+        && data.topic in ['seasonal_stock_restock', 'new_blend_launches']
+        && (!data.keys().hasAny(['establishmentName']) || (data.establishmentName is string && data.establishmentName.size() <= 150))
+        && data.status in ['agendado', 'enviado', 'cancelado']
+        && (data.dispatchCount is int || data.dispatchCount is float)
+        && data.dispatchCount >= 0
+        && data.dispatchCount <= 10000
+        && (!data.keys().hasAny(['lastDispatchedAtIso']) || (data.lastDispatchedAtIso is string && data.lastDispatchedAtIso.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLembretePush(data, lembreteId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'ownerId', 'blendId', 'blendName',
+          'mesSazonalidade', 'mesSazonalidadeNumero', 'fcmTopic',
+          'fcmTriggerReady', 'status', 'triggerSource', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'ownerId', 'blendId', 'blendName',
+          'mesSazonalidade', 'mesSazonalidadeNumero', 'periodoSazonal',
+          'fcmTopic', 'fcmTriggerReady', 'status', 'triggerSource',
+          'establishmentName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == lembreteId
+        && isValidId(data.uid)
+        && isValidId(data.ownerId)
+        && data.uid == data.ownerId
+        && isValidId(data.blendId)
+        && data.blendName is string
+        && data.blendName.size() >= 1
+        && data.blendName.size() <= 120
+        && data.mesSazonalidade in [
+          'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+          'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
+        ]
+        && (data.mesSazonalidadeNumero is int || data.mesSazonalidadeNumero is float)
+        && data.mesSazonalidadeNumero >= 1
+        && data.mesSazonalidadeNumero <= 12
+        && (!data.keys().hasAny(['periodoSazonal']) || (data.periodoSazonal is string && data.periodoSazonal.size() <= 80))
+        && data.fcmTopic in ['seasonal_stock_restock', 'new_blend_launches']
+        && data.fcmTriggerReady is bool
+        && data.status in ['ativo', 'disparado', 'cancelado']
+        && data.triggerSource in ['dashboard_blend_card', 'calendario_sazonal']
+        && (!data.keys().hasAny(['establishmentName']) || (data.establishmentName is string && data.establishmentName.size() <= 150))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSommelierNota(data, notaId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'ownerId', 'blendId', 'blendName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'ownerId', 'blendId', 'blendName',
+          'notasDegustacao', 'harmonizacaoRestaurante', 'sommelierNome',
+          'restauranteNome', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == notaId
+        && isValidId(data.uid)
+        && isValidId(data.ownerId)
+        && data.uid == data.ownerId
+        && isValidId(data.blendId)
+        && data.blendName is string
+        && data.blendName.size() >= 1
+        && data.blendName.size() <= 120
+        && (!data.keys().hasAny(['notasDegustacao']) || (data.notasDegustacao is string && data.notasDegustacao.size() <= 600))
+        && (!data.keys().hasAny(['harmonizacaoRestaurante']) || (data.harmonizacaoRestaurante is string && data.harmonizacaoRestaurante.size() <= 600))
+        && (
+          (data.keys().hasAny(['notasDegustacao']) && data.notasDegustacao.size() >= 1)
+          || (data.keys().hasAny(['harmonizacaoRestaurante']) && data.harmonizacaoRestaurante.size() >= 1)
+        )
+        && (!data.keys().hasAny(['sommelierNome']) || (data.sommelierNome is string && data.sommelierNome.size() <= 100))
+        && (!data.keys().hasAny(['restauranteNome']) || (data.restauranteNome is string && data.restauranteNome.size() <= 150))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPropostaB2B(data, propostaId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'ownerId', 'codigo', 'titulo', 'estabelecimento',
+          'segmento', 'status', 'valorMensalEstimado', 'margemBrutaPct',
+          'xicarasDia', 'precoVendaXicara', 'itensCount', 'blends',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'ownerId', 'codigo', 'sourceCartaId', 'titulo',
+          'estabelecimento', 'segmento', 'formatoServico', 'status',
+          'valorMensalEstimado', 'margemBrutaPct', 'investimentoInicial',
+          'xicarasDia', 'precoVendaXicara', 'condicaoPagamento',
+          'prazoEntregaDias', 'validadeAte', 'itensCount', 'blends',
+          'observacoesComerciais', 'aprovadoPorNome', 'aprovadoPorCargo',
+          'numeroPedidoCompra', 'decisaoNota', 'decisaoEm',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == propostaId
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.codigo is string
+        && data.codigo.size() >= 3
+        && data.codigo.size() <= 40
+        && (!data.keys().hasAny(['sourceCartaId']) || (data.sourceCartaId is string && data.sourceCartaId.size() <= 128))
+        && data.titulo is string
+        && data.titulo.size() >= 1
+        && data.titulo.size() <= 140
+        && data.estabelecimento is string
+        && data.estabelecimento.size() >= 1
+        && data.estabelecimento.size() <= 150
+        && data.segmento is string
+        && data.segmento.size() >= 1
+        && data.segmento.size() <= 80
+        && (!data.keys().hasAny(['formatoServico']) || (data.formatoServico is string && data.formatoServico.size() <= 160))
+        && data.status in ['pendente', 'em_analise', 'ajustes_solicitados', 'aprovada', 'recusada']
+        && (data.valorMensalEstimado is int || data.valorMensalEstimado is float)
+        && data.valorMensalEstimado >= 0
+        && data.valorMensalEstimado <= 500000
+        && (data.margemBrutaPct is int || data.margemBrutaPct is float)
+        && data.margemBrutaPct >= 0
+        && data.margemBrutaPct <= 100
+        && (!data.keys().hasAny(['investimentoInicial']) || ((data.investimentoInicial is int || data.investimentoInicial is float) && data.investimentoInicial >= 0 && data.investimentoInicial <= 500000))
+        && (data.xicarasDia is int || data.xicarasDia is float)
+        && data.xicarasDia >= 1
+        && data.xicarasDia <= 5000
+        && (data.precoVendaXicara is int || data.precoVendaXicara is float)
+        && data.precoVendaXicara >= 1
+        && data.precoVendaXicara <= 500
+        && (!data.keys().hasAny(['condicaoPagamento']) || (data.condicaoPagamento is string && data.condicaoPagamento.size() <= 80))
+        && (!data.keys().hasAny(['prazoEntregaDias']) || ((data.prazoEntregaDias is int || data.prazoEntregaDias is float) && data.prazoEntregaDias >= 1 && data.prazoEntregaDias <= 120))
+        && (!data.keys().hasAny(['validadeAte']) || (data.validadeAte is string && data.validadeAte.size() == 10 && data.validadeAte.matches('^\\d{4}-\\d{2}-\\d{2}$')))
+        && (data.itensCount is int || data.itensCount is float)
+        && data.itensCount >= 1
+        && data.itensCount <= 20
+        && data.blends is list
+        && data.blends.size() >= 1
+        && data.blends.size() <= 20
+        && data.blends[0] is string
+        && data.blends[0].size() >= 1
+        && data.blends[0].size() <= 80
+        && (!data.keys().hasAny(['observacoesComerciais']) || (data.observacoesComerciais is string && data.observacoesComerciais.size() <= 800))
+        && (!data.keys().hasAny(['aprovadoPorNome']) || (data.aprovadoPorNome is string && data.aprovadoPorNome.size() <= 120))
+        && (!data.keys().hasAny(['aprovadoPorCargo']) || (data.aprovadoPorCargo is string && data.aprovadoPorCargo.size() <= 80))
+        && (!data.keys().hasAny(['numeroPedidoCompra']) || (data.numeroPedidoCompra is string && data.numeroPedidoCompra.size() <= 60))
+        && (!data.keys().hasAny(['decisaoNota']) || (data.decisaoNota is string && data.decisaoNota.size() <= 500))
+        && (!data.keys().hasAny(['decisaoEm']) || (data.decisaoEm is string && data.decisaoEm.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // =========================================================================
@@ -339,7 +704,7 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'establishmentName', 'businessType', 'audienceProfile',
                 'operatingHours', 'menuHighlights', 'serviceFormat', 'cartaTitle',
-                'itemCount', 'customBlendIds', 'updatedAt'
+                'itemCount', 'customBlendIds', 'dicasHarmonizacao', 'updatedAt'
               ])
             )
           );
@@ -359,9 +724,11 @@ service cloud.firestore {
         isAdmin() || (existing().ownerId == request.auth.uid && existing().uid == request.auth.uid)
       );
 
-      allow list: if isSignedIn()
+      allow list: if isAdmin() || (
+        isSignedIn()
         && existing().ownerId == request.auth.uid
-        && existing().uid == request.auth.uid;
+        && existing().uid == request.auth.uid
+      );
 
       allow create: if isVerifiedSignedIn()
         && isValidId(cartaId)
@@ -386,7 +753,7 @@ service cloud.firestore {
             && incoming().statusProposta == existing().statusProposta
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'nome', 'estabelecimento', 'segmento', 'formatoServico',
-              'itensCount', 'blends', 'observacoes', 'updatedAt'
+              'itensCount', 'blends', 'dicasHarmonizacao', 'observacoes', 'updatedAt'
             ])
           )
         );
@@ -404,7 +771,7 @@ service cloud.firestore {
         isAdmin() || existing().ownerId == request.auth.uid
       );
 
-      allow list: if isVerifiedSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isAdmin() || (isVerifiedSignedIn() && existing().ownerId == request.auth.uid);
 
       allow create: if isVerifiedSignedIn()
         && isValidId(leadId)
@@ -430,13 +797,69 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'company', 'role', 'whatsapp', 'email', 'city',
               'estimatedQuantity', 'interestType', 'recommendedTeaName',
-              'notes', 'updatedAt'
+              'notes', 'contactPreference', 'updatedAt'
             ])
           )
         );
 
       allow delete: if isVerifiedSignedIn() && isValidId(leadId) && (
         isAdmin() || existing().ownerId == request.auth.uid
+      );
+    }
+
+    // =========================================================================
+    // Collection: /stock_replenishments/{orderId}
+    // =========================================================================
+    match /stock_replenishments/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && (
+        isAdmin() || (existing().ownerId == request.auth.uid && existing().uid == request.auth.uid)
+      );
+
+      allow list: if isAdmin() || (
+        isSignedIn()
+        && existing().ownerId == request.auth.uid
+        && existing().uid == request.auth.uid
+      );
+
+      allow create: if isVerifiedSignedIn()
+        && isValidId(orderId)
+        && isValidStockReplenishment(incoming(), orderId)
+        && incoming().status == 'solicitado'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn()
+        && isValidId(orderId)
+        && isValidStockReplenishment(incoming(), orderId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && existing().status == 'solicitado'
+            && (
+              (
+                incoming().status == 'cancelado'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
+              )
+              || (
+                incoming().status == existing().status
+                && incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() && isValidId(orderId) && (
+        isAdmin() || (
+          existing().ownerId == request.auth.uid
+          && existing().status in ['solicitado', 'cancelado']
+        )
       );
     }
 
@@ -453,6 +876,327 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
 
       allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // Collection: /push_subscriptions/{userId}
+    // =========================================================================
+    match /push_subscriptions/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedSignedIn()
+        && isValidId(userId)
+        && isValidPushSubscription(incoming(), userId)
+        && isOwner(userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn()
+        && isValidId(userId)
+        && isValidPushSubscription(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'enabled', 'seasonalStockAlerts', 'newBlendLaunches',
+              'monthlyReorder', 'fcmToken', 'permissionStatus',
+              'topics', 'platform', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() && isValidId(userId) && (
+        isAdmin() || (isOwner(userId) && existing().ownerId == request.auth.uid)
+      );
+    }
+
+    // =========================================================================
+    // Collection: /shared_cartas/{shareId} (Capability-URL Shared Menu Snapshots)
+    // =========================================================================
+    match /shared_cartas/{shareId} {
+      allow get: if isValidShareId(shareId);
+
+      allow list: if isAdmin() || (
+        isVerifiedSignedIn()
+        && existing().ownerId == request.auth.uid
+        && existing().uid == request.auth.uid
+      );
+
+      allow create: if isVerifiedSignedIn()
+        && isValidShareId(shareId)
+        && isValidSharedCarta(incoming(), shareId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn()
+        && isValidShareId(shareId)
+        && isValidSharedCarta(incoming(), shareId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'sourceCartaId', 'nome', 'estabelecimento', 'segmento',
+              'formatoServico', 'audienceProfile', 'operatingHours',
+              'menuHighlights', 'itensCount', 'blends', 'dicasHarmonizacao', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() && isValidShareId(shareId) && (
+        isAdmin() || existing().ownerId == request.auth.uid
+      );
+    }
+
+    // =========================================================================
+    // Collection: /catalog_seasonal/{blendId} (Admin-Managed Seasonal Availability)
+    // =========================================================================
+    match /catalog_seasonal/{blendId} {
+      // Non-PII public catalog availability metadata readable by catalog, simulator, and B2B menus
+      allow get: if isValidId(blendId);
+      allow list: if true;
+
+      allow create: if isAdmin()
+        && isValidId(blendId)
+        && isValidCatalogSeasonal(incoming(), blendId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(blendId)
+        && isValidCatalogSeasonal(incoming(), blendId)
+        && incoming().id == existing().id
+        && incoming().blendId == existing().blendId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(blendId);
+    }
+
+    // =========================================================================
+    // Collection: /seasonal_push_reminders/{reminderId}
+    // =========================================================================
+    match /seasonal_push_reminders/{reminderId} {
+      allow get: if isSignedIn() && isValidId(reminderId) && (
+        isAdmin()
+        || existing().ownerId == request.auth.uid
+        || existing().targetScope == 'all_partners'
+      );
+
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          existing().ownerId == request.auth.uid
+          || existing().targetScope == 'all_partners'
+        )
+      );
+
+      allow create: if isVerifiedSignedIn()
+        && isValidId(reminderId)
+        && isValidSeasonalPushReminder(incoming(), reminderId)
+        && incoming().uid == request.auth.uid
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'agendado'
+        && incoming().dispatchCount == 0
+        && (
+          incoming().targetScope == 'self'
+          || (incoming().targetScope == 'all_partners' && isAdmin())
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn()
+        && isValidId(reminderId)
+        && isValidSeasonalPushReminder(incoming(), reminderId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && incoming().targetScope == existing().targetScope
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'blendId', 'blendName', 'seasonLabel', 'seasonStartDate', 'seasonEndDate',
+              'triggerType', 'scheduledDate', 'scheduledTime', 'scheduledForIso',
+              'recurrence', 'title', 'message', 'topic', 'establishmentName',
+              'status', 'dispatchCount', 'lastDispatchedAtIso', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() && isValidId(reminderId) && (
+        isAdmin() || existing().ownerId == request.auth.uid
+      );
+    }
+
+    // =========================================================================
+    // Collection: /lembretes_push/{lembreteId}
+    // =========================================================================
+    match /lembretes_push/{lembreteId} {
+      allow get: if isSignedIn() && isValidId(lembreteId) && (
+        isAdmin() || existing().ownerId == request.auth.uid
+      );
+
+      allow list: if isAdmin() || (
+        isSignedIn() && existing().ownerId == request.auth.uid
+      );
+
+      allow create: if isVerifiedSignedIn()
+        && isValidId(lembreteId)
+        && isValidLembretePush(incoming(), lembreteId)
+        && incoming().uid == request.auth.uid
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'ativo'
+        && incoming().fcmTriggerReady == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn()
+        && isValidId(lembreteId)
+        && isValidLembretePush(incoming(), lembreteId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'mesSazonalidade', 'mesSazonalidadeNumero', 'periodoSazonal',
+              'fcmTopic', 'fcmTriggerReady', 'status', 'establishmentName', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() && isValidId(lembreteId) && (
+        isAdmin() || existing().ownerId == request.auth.uid
+      );
+    }
+
+    // =========================================================================
+    // Collection: /sommelier_notas/{notaId}
+    // =========================================================================
+    match /sommelier_notas/{notaId} {
+      allow get: if isSignedIn() && isValidId(notaId) && (
+        isAdmin() || existing().ownerId == request.auth.uid
+      );
+
+      allow list: if isAdmin() || (
+        isSignedIn() && existing().ownerId == request.auth.uid
+      );
+
+      allow create: if isVerifiedSignedIn()
+        && isValidId(notaId)
+        && isValidSommelierNota(incoming(), notaId)
+        && incoming().uid == request.auth.uid
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn()
+        && isValidId(notaId)
+        && isValidSommelierNota(incoming(), notaId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().blendId == existing().blendId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'blendName', 'notasDegustacao', 'harmonizacaoRestaurante',
+              'sommelierNome', 'restauranteNome', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() && isValidId(notaId) && (
+        isAdmin() || existing().ownerId == request.auth.uid
+      );
+    }
+
+    // =========================================================================
+    // Collection: /propostas_b2b/{propostaId}
+    // =========================================================================
+    match /propostas_b2b/{propostaId} {
+      allow get: if isVerifiedSignedIn() && isValidId(propostaId) && (
+        isAdmin() || (existing().ownerId == request.auth.uid && existing().uid == request.auth.uid)
+      );
+
+      allow list: if isAdmin() || (
+        isVerifiedSignedIn()
+        && existing().ownerId == request.auth.uid
+        && existing().uid == request.auth.uid
+      );
+
+      allow create: if isVerifiedSignedIn()
+        && isValidId(propostaId)
+        && isValidPropostaB2B(incoming(), propostaId)
+        && incoming().status == 'pendente'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn()
+        && isValidId(propostaId)
+        && isValidPropostaB2B(incoming(), propostaId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().codigo == existing().codigo
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && existing().uid == request.auth.uid
+            && existing().status in ['pendente', 'em_analise', 'ajustes_solicitados']
+            && (
+              (
+                incoming().status in ['aprovada', 'ajustes_solicitados', 'recusada']
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'aprovadoPorNome', 'aprovadoPorCargo',
+                  'numeroPedidoCompra', 'decisaoNota', 'decisaoEm', 'updatedAt'
+                ])
+              )
+              || (
+                (incoming().status == existing().status || (existing().status == 'ajustes_solicitados' && incoming().status == 'pendente'))
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'titulo', 'estabelecimento', 'segmento', 'formatoServico',
+                  'valorMensalEstimado', 'margemBrutaPct', 'investimentoInicial',
+                  'xicarasDia', 'precoVendaXicara', 'condicaoPagamento', 'prazoEntregaDias',
+                  'validadeAte', 'itensCount', 'blends', 'observacoesComerciais', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() && isValidId(propostaId) && (
+        isAdmin() || (
+          existing().ownerId == request.auth.uid
+          && existing().status in ['pendente', 'ajustes_solicitados', 'recusada']
+        )
+      );
     }
   }
 }

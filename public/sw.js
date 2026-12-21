@@ -1,11 +1,11 @@
 // Talchápidia B2B - Service Worker (sw.js)
-// Strategies:
-// 1. Cache-First: Static Assets (Images, Fonts, Icons, Scripts, Styles)
-// 2. Stale-While-Revalidate: Tea Catalog (Catálogo de Chás e Infusões)
-// 3. Network-First with Timeout Fallback: App Shell Navigation
-// 4. Offline Resilience (2G/3G/Airplane Mode) + Push Notifications B2B
+// Strategies for Offline Tea Menu & Unstable Connectivity Resilience:
+// 1. Precache on Install: App Shell, Basic Catalog Data (/data/catalog.json), & All Blend Images
+// 2. Stale-While-Revalidate ({ ignoreSearch: true }): Tea Catalog (/data/catalog.json)
+// 3. Cache-First with Network Timeout: Blend Images, Equipment Photos, Web Fonts & Brand Assets
+// 4. Network-First with Fast Timeout Fallback (3.5s / 4.5s): Static Bundles & App Shell Navigation
 
-const CACHE_VERSION = 'v45';
+const CACHE_VERSION = 'v106';
 const STATIC_CACHE_NAME = `talchapidia-static-${CACHE_VERSION}`;
 const IMAGE_CACHE_NAME = `talchapidia-images-${CACHE_VERSION}`;
 const FONT_CACHE_NAME = `talchapidia-fonts-${CACHE_VERSION}`;
@@ -20,37 +20,138 @@ const CURRENT_CACHES = [
 
 const TALCHA_COMMERCIAL_PHONE = '5511925963961';
 
-// Core non-HTML metadata & catalog assets to precache on installation (HTML is always network-first)
-const PRECACHE_ASSETS = [
+// Core App Shell assets precached so Carta de Chás and Catálogo open offline
+const APP_SHELL_ASSETS = [
+  '/',
+  '/index.html',
   '/manifest.json',
   '/icon.svg',
-  '/data/catalog.json',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/apple-touch-icon.png',
+  '/assets/index-B-h_qskT.js?v=106',
+  '/assets/index-xYMwszd6.css?v=97',
+  '/assets/logo_talcha_preto.png',
+  '/assets/logo_talcha_branco.png',
 ];
 
-// High-fidelity fallback SVG for images when disconnected and asset wasn't cached
+// Basic catalog dataset precached for instant offline consultation
+const CATALOG_DATA_ASSETS = ['/data/catalog.json'];
+
+// All Talchá blend & equipment images (+ optimized WebP variants) precached for offline Carta de Chás
+const BLEND_IMAGE_ASSETS = [
+  '/assets/creamearlgrey-yC8DmIAI.jpg',
+  '/assets/creamearlgrey-yC8DmIAI.webp',
+  '/assets/creamearlgrey-yC8DmIAI-360w.webp',
+  '/assets/creamearlgrey-yC8DmIAI-640w.webp',
+  '/assets/cha-verde-cherry-rose-talcha-D4nTpJYj.jpg',
+  '/assets/cha-verde-cherry-rose-talcha-D4nTpJYj.webp',
+  '/assets/cha-verde-cherry-rose-talcha-D4nTpJYj-360w.webp',
+  '/assets/cha-verde-cherry-rose-talcha-D4nTpJYj-640w.webp',
+  '/assets/doceamendoa-BlMYaqBT.jpg',
+  '/assets/doceamendoa-BlMYaqBT.webp',
+  '/assets/doceamendoa-BlMYaqBT-360w.webp',
+  '/assets/doceamendoa-BlMYaqBT-640w.webp',
+  '/assets/infusaofrescor-DEKs3cbB.jpg',
+  '/assets/infusaofrescor-DEKs3cbB.webp',
+  '/assets/infusaofrescor-DEKs3cbB-360w.webp',
+  '/assets/infusaofrescor-DEKs3cbB-640w.webp',
+  '/assets/infusao-calmaria-talcha-DcWxjR94.jpg',
+  '/assets/infusao-calmaria-talcha-DcWxjR94.webp',
+  '/assets/infusao-calmaria-talcha-DcWxjR94-360w.webp',
+  '/assets/infusao-calmaria-talcha-DcWxjR94-640w.webp',
+  '/assets/vermelho-intenso-talcha-BCZZNWYz.jpg',
+  '/assets/vermelho-intenso-talcha-BCZZNWYz.webp',
+  '/assets/vermelho-intenso-talcha-BCZZNWYz-360w.webp',
+  '/assets/vermelho-intenso-talcha-BCZZNWYz-640w.webp',
+  '/assets/lata-infusao_1-CXX8kq2Y.png',
+  '/assets/lata-infusao_1-CXX8kq2Y.webp',
+  '/assets/lata-infusao_1-CXX8kq2Y-360w.webp',
+  '/assets/lata-infusao_1-CXX8kq2Y-640w.webp',
+  '/assets/lata-talcha-cha-preto-fxDTyD3v.jpg',
+  '/assets/lata-talcha-cha-preto-fxDTyD3v.webp',
+  '/assets/lata-talcha-cha-preto-fxDTyD3v-360w.webp',
+  '/assets/lata-talcha-cha-preto-fxDTyD3v-640w.webp',
+  '/assets/vapt-vupt-talcha-1-B6WOclqk.jpg',
+  '/assets/vapt-vupt-talcha-1-B6WOclqk.webp',
+  '/assets/vapt-vupt-talcha-1-B6WOclqk-360w.webp',
+  '/assets/vapt-vupt-talcha-1-B6WOclqk-640w.webp',
+  '/assets/Copo-de-Vidro-Duplo-350ml-ZZDKSDSz.jpg',
+  '/assets/Copo-de-Vidro-Duplo-350ml-ZZDKSDSz.webp',
+  '/assets/Copo-de-Vidro-Duplo-350ml-ZZDKSDSz-360w.webp',
+  '/assets/Copo-de-Vidro-Duplo-350ml-ZZDKSDSz-640w.webp',
+  '/assets/kit-favoritos-talcha-novo-ziaIHLYK.png',
+  '/assets/kit-favoritos-talcha-novo-ziaIHLYK.webp',
+  '/assets/kit-favoritos-talcha-novo-ziaIHLYK-360w.webp',
+  '/assets/kit-favoritos-talcha-novo-ziaIHLYK-640w.webp',
+  '/assets/talcha_b2b_servir-Df2AfCVZ.jpg',
+  '/assets/talcha_b2b_servir-Df2AfCVZ.webp',
+  '/assets/talcha_b2b_servir-Df2AfCVZ-360w.webp',
+  '/assets/talcha_b2b_servir-Df2AfCVZ-640w.webp',
+];
+
 const OFFLINE_IMAGE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300" fill="#FAF8F5">
   <rect width="400" height="300" fill="#FAF8F5"/>
   <circle cx="200" cy="130" r="42" fill="#8B2635" opacity="0.12"/>
   <path d="M 180 130 L 220 130 C 218 152, 208 162, 200 162 C 192 162, 182 152, 180 130 Z" stroke="#8B2635" stroke-width="2.5" stroke-linecap="round" fill="none"/>
   <path d="M 194 116 Q 197 106 195 98" stroke="#8B2635" stroke-width="2" stroke-linecap="round" fill="none" opacity="0.6"/>
   <path d="M 205 116 Q 208 106 206 98" stroke="#8B2635" stroke-width="2" stroke-linecap="round" fill="none" opacity="0.6"/>
-  <text x="200" y="200" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="600" fill="#8B2635" text-anchor="middle">Talchá • Acervo Salvo Offline</text>
-  <text x="200" y="222" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" fill="#7D7571" text-anchor="middle">Ativo em sincronização em segundo plano</text>
+  <text x="200" y="200" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="600" fill="#8B2635" text-anchor="middle">Talchá • Blend em Cache Offline</text>
+  <text x="200" y="222" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" fill="#7D7571" text-anchor="middle">Carta de Chás disponível sem conexão</text>
 </svg>`;
 
+async function precacheGroup(cacheName, urls) {
+  const cache = await caches.open(cacheName);
+  const results = await Promise.allSettled(
+    urls.map(async (url) => {
+      try {
+        const existing = await cache.match(url);
+        if (existing) return true;
+        const response = await fetch(url, { cache: 'reload' });
+        if (response && (response.ok || response.type === 'opaque')) {
+          await cache.put(url, response.clone());
+          return true;
+        }
+      } catch {
+        // Non-blocking per-asset resilience
+      }
+      return false;
+    })
+  );
+  return results.filter((r) => r.status === 'fulfilled' && r.value === true).length;
+}
+
+function fetchWithTimeout(request, init, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Network timeout')), timeoutMs);
+    fetch(request, init)
+      .then((res) => {
+        clearTimeout(timer);
+        resolve(res);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
 // ============================================================================
-// 1. INSTALL EVENT - Precache Core App Shell & Tea Catalog
+// 1. INSTALL EVENT - Precache App Shell, Basic Catalog Data & Blend Images
 // ============================================================================
 self.addEventListener('install', (event) => {
-  // Activate immediately without waiting for previous workers to shut down
   self.skipWaiting();
-
   event.waitUntil(
     (async () => {
       try {
-        const staticCache = await caches.open(STATIC_CACHE_NAME);
-        await staticCache.addAll(PRECACHE_ASSETS);
-        console.log('[SW] Precache installed successfully');
+        const [shellCount, catalogCount, imageCount] = await Promise.all([
+          precacheGroup(STATIC_CACHE_NAME, APP_SHELL_ASSETS),
+          precacheGroup(CATALOG_CACHE_NAME, CATALOG_DATA_ASSETS),
+          precacheGroup(IMAGE_CACHE_NAME, BLEND_IMAGE_ASSETS),
+        ]);
+        console.log(
+          `[SW ${CACHE_VERSION}] Offline precache complete: shell=${shellCount}/${APP_SHELL_ASSETS.length}, catalog=${catalogCount}, images=${imageCount}/${BLEND_IMAGE_ASSETS.length}`
+        );
       } catch (err) {
         console.warn('[SW] Non-blocking precache warning:', err);
       }
@@ -64,10 +165,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      // Take control of all clients immediately
       await self.clients.claim();
-
-      // Clean up old caches
       const cacheNames = await caches.keys();
       await Promise.all(
         cacheNames.map((name) => {
@@ -77,13 +175,18 @@ self.addEventListener('activate', (event) => {
           }
         })
       );
+      await broadcastToClients({
+        type: 'TALCHA_OFFLINE_READY',
+        payload: {
+          version: CACHE_VERSION,
+          blendImagesCount: BLEND_IMAGE_ASSETS.length,
+          timestamp: Date.now(),
+        },
+      });
     })()
   );
 });
 
-// ============================================================================
-// Helper: Broadcast messages to all active browser windows
-// ============================================================================
 async function broadcastToClients(message) {
   try {
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
@@ -96,22 +199,14 @@ async function broadcastToClients(message) {
 }
 
 // ============================================================================
-// 3. FETCH EVENT - Cache Strategies
+// 3. FETCH EVENT - Offline-Resilient Cache Strategies
 // ============================================================================
 self.addEventListener('fetch', (event) => {
   const request = event.request;
-
-  // Only handle HTTP/HTTPS GET requests
-  if (request.method !== 'GET') {
-    return;
-  }
+  if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-
-  // Exclude non-http protocols (e.g. chrome-extension://, blob://)
-  if (!url.protocol.startsWith('http')) {
-    return;
-  }
+  if (!url.protocol.startsWith('http')) return;
 
   // Never intercept Firebase, Firestore, Google Auth, Google APIs, Maps, or backend /api/ calls
   if (
@@ -131,31 +226,26 @@ self.addEventListener('fetch', (event) => {
   }
 
   // --------------------------------------------------------------------------
-  // Strategy 1: TEA CATALOG - "STALE-WHILE-REVALIDATE"
-  // Handles: /data/catalog.json, /data/products.json, /api/catalog, etc.
-  // Returns cached catalog immediately for 0ms render, and fetches fresh
-  // catalog data in background to update cache and broadcast updates.
+  // Strategy 1: TEA CATALOG DATA - "STALE-WHILE-REVALIDATE" (ignores ?_t= cache-buster)
   // --------------------------------------------------------------------------
   const isCatalogRequest =
     url.pathname.endsWith('/catalog.json') ||
     url.pathname.endsWith('/products.json') ||
     url.pathname.includes('/data/catalog') ||
-    url.pathname.includes('/api/catalog') ||
-    url.pathname.includes('/api/products') ||
     url.searchParams.has('catalog');
 
   if (isCatalogRequest) {
     event.respondWith(
       (async () => {
         const cache = await caches.open(CATALOG_CACHE_NAME);
-        const cachedResponse = await cache.match(request);
+        const cachedResponse =
+          (await cache.match(request, { ignoreSearch: true })) ||
+          (await cache.match('/data/catalog.json'));
 
-        // Fetch fresh copy from network in parallel (Revalidation)
-        const fetchPromise = fetch(request)
+        const fetchPromise = fetchWithTimeout(request, undefined, 5000)
           .then(async (networkResponse) => {
             if (networkResponse && networkResponse.status === 200) {
-              await cache.put(request, networkResponse.clone());
-              // Broadcast catalog sync notification to web clients
+              await cache.put('/data/catalog.json', networkResponse.clone());
               broadcastToClients({
                 type: 'TALCHA_CATALOG_SYNC',
                 payload: {
@@ -167,29 +257,19 @@ self.addEventListener('fetch', (event) => {
             }
             return networkResponse;
           })
-          .catch((networkErr) => {
-            console.log('[SW] Network revalidation failed (offline/slow):', networkErr.message);
-            return null;
-          });
+          .catch(() => null);
 
-        // If we have a cached version, return it immediately (Stale)
         if (cachedResponse) {
+          event.waitUntil(fetchPromise);
           return cachedResponse;
         }
 
-        // If not in cache (first visit), await the network response
         const networkResponse = await fetchPromise;
-        if (networkResponse) {
-          return networkResponse;
-        }
+        if (networkResponse) return networkResponse;
 
-        // Fallback: If network failed and nothing in cache, check static cache precache
         const staticFallback = await caches.match('/data/catalog.json');
-        if (staticFallback) {
-          return staticFallback;
-        }
+        if (staticFallback) return staticFallback;
 
-        // Emergency empty catalog payload so client logic does not break
         return new Response(
           JSON.stringify({
             version: CACHE_VERSION,
@@ -208,14 +288,8 @@ self.addEventListener('fetch', (event) => {
   }
 
   // --------------------------------------------------------------------------
-  // Strategy 2: STATIC ASSETS - "CACHE-FIRST"
-  // Handles:
-  //   - Web Fonts (Google Fonts, gstatic, local woff2/woff)
-  //   - Images & Icons (talcha CDN, shopify CDN, local /images, icon.svg, png, etc.)
-  //   - Static Bundles (Vite hashed JS, CSS, /assets/*)
+  // Strategy 2A: Fonts (Cache-First with fast timeout)
   // --------------------------------------------------------------------------
-
-  // 2A: Fonts (Cache-First)
   const isFont =
     request.destination === 'font' ||
     url.origin === 'https://fonts.googleapis.com' ||
@@ -227,13 +301,10 @@ self.addEventListener('fetch', (event) => {
       (async () => {
         const cache = await caches.open(FONT_CACHE_NAME);
         const cachedResponse = await cache.match(request);
-        if (cachedResponse) {
-          return cachedResponse;
-        }
+        if (cachedResponse) return cachedResponse;
 
         try {
-          const networkResponse = await fetch(request);
-          // Opaque response (status 0) or 200 is acceptable for cross-origin fonts
+          const networkResponse = await fetchWithTimeout(request, undefined, 4000);
           if (networkResponse && (networkResponse.status === 200 || networkResponse.status === 0)) {
             cache.put(request, networkResponse.clone());
           }
@@ -246,7 +317,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2B: Images & Icons (Cache-First with offline SVG fallback)
+  // --------------------------------------------------------------------------
+  // Strategy 2B: Blend & Equipment Images + Icons (Cache-First + Timeout Fallback)
+  // --------------------------------------------------------------------------
   const isImage =
     request.destination === 'image' ||
     url.pathname.match(/\.(png|jpg|jpeg|webp|avif|svg|gif|ico)$/i) ||
@@ -257,27 +330,36 @@ self.addEventListener('fetch', (event) => {
     url.pathname.includes('/assets/images/');
 
   if (isImage) {
-    const isBrandAsset = url.pathname.includes('logo_talcha_');
     event.respondWith(
       (async () => {
         const cache = await caches.open(IMAGE_CACHE_NAME);
-        if (!isBrandAsset) {
-          const cachedResponse = await cache.match(request);
-          if (cachedResponse) {
-            return cachedResponse;
+        const cachedResponse =
+          (await cache.match(request, { ignoreSearch: true })) ||
+          (await caches.match(request, { ignoreSearch: true }));
+
+        if (cachedResponse) {
+          // Background refresh only for brand logos when online
+          if (url.pathname.includes('logo_talcha_') && navigator.onLine) {
+            event.waitUntil(
+              fetchWithTimeout(request, { cache: 'no-store' }, 4000)
+                .then((res) => {
+                  if (res && res.status === 200) return cache.put(request, res.clone());
+                })
+                .catch(() => {})
+            );
           }
+          return cachedResponse;
         }
 
         try {
-          const networkResponse = await fetch(request, isBrandAsset ? { cache: 'no-store' } : undefined);
+          const networkResponse = await fetchWithTimeout(request, undefined, 6000);
           if (networkResponse && (networkResponse.status === 200 || networkResponse.status === 0)) {
             cache.put(request, networkResponse.clone());
           }
           return networkResponse;
         } catch {
-          const cachedResponse = await cache.match(request);
-          if (cachedResponse) return cachedResponse;
           return new Response(OFFLINE_IMAGE_SVG, {
+            status: 200,
             headers: {
               'Content-Type': 'image/svg+xml',
               'Cache-Control': 'no-store',
@@ -289,7 +371,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2C: Same-Origin Static Bundles, Vite Modules & Manifest (Network-First with Offline Cache Fallback)
+  // --------------------------------------------------------------------------
+  // Strategy 2C: Same-Origin Static Bundles & Manifest (Network-First w/ 3.5s Timeout Fallback)
+  // --------------------------------------------------------------------------
   const isStaticBundle =
     url.origin === self.location.origin &&
     (request.destination === 'script' ||
@@ -307,15 +391,20 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       (async () => {
         const cache = await caches.open(STATIC_CACHE_NAME);
+        const cachedFallback =
+          (await cache.match(request)) || (await cache.match(request, { ignoreSearch: true }));
+        const timeoutMs = cachedFallback ? 3500 : 8000;
+
         try {
-          const networkResponse = await fetch(request, { cache: 'no-store' });
+          const networkResponse = await fetchWithTimeout(request, { cache: 'no-store' }, timeoutMs);
           if (networkResponse && networkResponse.status === 200) {
             cache.put(request, networkResponse.clone());
+            return networkResponse;
           }
+          if (cachedFallback) return cachedFallback;
           return networkResponse;
         } catch {
-          const cachedResponse = await cache.match(request);
-          return cachedResponse || new Response('', { status: 408 });
+          return cachedFallback || new Response('', { status: 408 });
         }
       })()
     );
@@ -323,8 +412,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   // --------------------------------------------------------------------------
-  // Strategy 3: NAVIGATION & APP SHELL (Network-First with Quick Timeout Fallback)
-  // Ensures fast rendering on 2G/3G without hanging the page.
+  // Strategy 3: NAVIGATION & APP SHELL (Network-First with 4.5s Timeout Fallback)
   // --------------------------------------------------------------------------
   if (
     request.mode === 'navigate' ||
@@ -332,54 +420,45 @@ self.addEventListener('fetch', (event) => {
   ) {
     event.respondWith(
       (async () => {
-        try {
-          const timeoutPromise = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('Network timeout')), 8000)
-          );
-          const networkPromise = fetch(request, { cache: 'no-store' });
-          const response = await Promise.race([networkPromise, timeoutPromise]);
+        const cache = await caches.open(STATIC_CACHE_NAME);
+        const cachedHtml =
+          (await cache.match(request)) ||
+          (await cache.match('/index.html')) ||
+          (await cache.match('/'));
+        const timeoutMs = cachedHtml ? 4500 : 8000;
 
+        try {
+          const response = await fetchWithTimeout(request, { cache: 'no-store' }, timeoutMs);
           if (response && response.status === 200) {
-            const cache = await caches.open(STATIC_CACHE_NAME);
             cache.put(request, response.clone());
+            cache.put('/index.html', response.clone());
             return response;
           }
+          if (cachedHtml) return cachedHtml;
+          return response;
         } catch {
-          // Network failed or timed out (offline / 2G)
+          if (cachedHtml) return cachedHtml;
+          return new Response('Talchápidia Offline', {
+            headers: { 'Content-Type': 'text/plain' },
+            status: 503,
+          });
         }
-
-        const cachedHtml =
-          (await caches.match(request)) ||
-          (await caches.match('/index.html')) ||
-          (await caches.match('/'));
-
-        if (cachedHtml) {
-          return cachedHtml;
-        }
-
-        return new Response('Talchápidia Offline', {
-          headers: { 'Content-Type': 'text/plain' },
-          status: 503,
-        });
       })()
     );
     return;
   }
 
   // --------------------------------------------------------------------------
-  // Default Strategy: Only handle same-origin GET requests; bypass cross-origin
+  // Default Strategy: Same-Origin GET with Cache Fallback
   // --------------------------------------------------------------------------
-  if (url.origin !== self.location.origin) {
-    return;
-  }
+  if (url.origin !== self.location.origin) return;
 
   event.respondWith(
     (async () => {
       try {
-        const networkResponse = await fetch(request);
-        return networkResponse;
+        return await fetchWithTimeout(request, undefined, 5000);
       } catch {
-        const cachedResponse = await caches.match(request);
+        const cachedResponse = await caches.match(request, { ignoreSearch: true });
         if (cachedResponse) return cachedResponse;
         return new Response('', { status: 503 });
       }
@@ -388,53 +467,79 @@ self.addEventListener('fetch', (event) => {
 });
 
 // ============================================================================
-// 4. PUSH NOTIFICATIONS EVENT - Background updates from server
+// 4. PUSH NOTIFICATIONS EVENT
 // ============================================================================
 self.addEventListener('push', (event) => {
-  let data = {
+  let resolved = {
     title: 'Talchá • Atualização B2B',
-    body: 'Novo lote de chás especiais ou atualização de estoque no centro de distribuição.',
-    icon: '/icon.svg',
-    badge: '/icon.svg',
+    body: 'Reposição de estoque sazonal ou novo lançamento de blend disponível.',
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    image: undefined,
     tag: 'talcha-push-' + Date.now(),
     data: {
-      url: '/?open=catalogo',
-      type: 'stock_update',
+      url: '/?mode=catalogo',
+      type: 'seasonal_restock',
     },
   };
 
   if (event.data) {
     try {
       const payload = event.data.json();
-      data = Object.assign({}, data, payload);
+      const fcmNotif = payload && typeof payload.notification === 'object' ? payload.notification : null;
+      const fcmData = payload && typeof payload.data === 'object' ? payload.data : {};
+      const fcmLink =
+        (payload && payload.fcmOptions && payload.fcmOptions.link) ||
+        fcmData.url ||
+        fcmData.actionUrl ||
+        resolved.data.url;
+
+      resolved = {
+        title: (fcmNotif && fcmNotif.title) || payload.title || fcmData.title || resolved.title,
+        body: (fcmNotif && fcmNotif.body) || payload.body || fcmData.body || resolved.body,
+        icon: (fcmNotif && fcmNotif.icon) || payload.icon || resolved.icon,
+        badge: (fcmNotif && fcmNotif.badge) || payload.badge || resolved.badge,
+        image: (fcmNotif && fcmNotif.image) || payload.image || fcmData.image || undefined,
+        tag: (fcmNotif && fcmNotif.tag) || payload.tag || fcmData.tag || resolved.tag,
+        data: Object.assign({}, resolved.data, fcmData, {
+          url: fcmLink,
+          topic: fcmData.topic || fcmData.type || 'fcm_push',
+        }),
+      };
     } catch {
-      data.body = event.data.text() || data.body;
+      resolved.body = event.data.text() || resolved.body;
     }
   }
 
   const notificationOptions = {
-    body: data.body,
-    icon: data.icon || '/icon.svg',
-    badge: data.badge || '/icon.svg',
-    tag: data.tag || 'talcha-notification',
-    data: data.data || { url: '/' },
+    body: resolved.body,
+    icon: resolved.icon || '/icon-192.png',
+    badge: resolved.badge || '/icon-192.png',
+    ...(resolved.image ? { image: resolved.image } : {}),
+    tag: resolved.tag || 'talcha-notification',
+    data: resolved.data || { url: '/' },
     vibrate: [150, 80, 150],
     renotify: true,
     requireInteraction: false,
     actions: [
-      {
-        action: 'open_catalog',
-        title: 'Ver no Catálogo',
-      },
-      {
-        action: 'contact_whatsapp',
-        title: 'Falar no WhatsApp',
-      },
+      { action: 'open_catalog', title: 'Ver no Catálogo' },
+      { action: 'contact_whatsapp', title: 'Falar no WhatsApp' },
     ],
   };
 
   event.waitUntil(
-    self.registration.showNotification(data.title, notificationOptions)
+    Promise.all([
+      self.registration.showNotification(resolved.title, notificationOptions),
+      broadcastToClients({
+        type: 'TALCHA_FCM_PUSH_RECEIVED',
+        payload: {
+          title: resolved.title,
+          body: resolved.body,
+          data: resolved.data,
+          timestamp: Date.now(),
+        },
+      }),
+    ])
   );
 });
 
@@ -443,7 +548,6 @@ self.addEventListener('push', (event) => {
 // ============================================================================
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-
   const action = event.action;
   const notifData = event.notification.data || {};
   let targetUrl = notifData.url || '/';
@@ -460,12 +564,9 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       if (targetUrl.startsWith('https://wa.me')) {
-        if (self.clients.openWindow) {
-          return self.clients.openWindow(targetUrl);
-        }
+        if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
         return;
       }
-
       for (const client of clientList) {
         if ('focus' in client) {
           client.postMessage({
@@ -475,27 +576,23 @@ self.addEventListener('notificationclick', (event) => {
           return client.focus();
         }
       }
-
-      if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
-      }
+      if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
     })
   );
 });
 
 // ============================================================================
-// 6. MESSAGE EVENT - Inter-process communication with web app
+// 6. MESSAGE EVENT - On-demand Offline Catalog & Image Caching + Diagnostics
 // ============================================================================
 self.addEventListener('message', (event) => {
   if (!event.data) return;
 
-  // Immediate notification trigger
   if (event.data.type === 'SHOW_NOTIFICATION') {
     const { title, options } = event.data;
     const finalOptions = Object.assign(
       {
-        icon: '/icon.svg',
-        badge: '/icon.svg',
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
         vibrate: [150, 80, 150],
         tag: 'talcha-alert-' + Date.now(),
         actions: [
@@ -505,27 +602,33 @@ self.addEventListener('message', (event) => {
       },
       options
     );
-
     event.waitUntil(self.registration.showNotification(title, finalOptions));
   }
 
-  // Precache specific array of asset URLs on demand
-  if (event.data.type === 'CACHE_URLS') {
-    const { urls } = event.data;
-    if (Array.isArray(urls)) {
-      caches.open(IMAGE_CACHE_NAME).then((cache) => {
-        urls.forEach((url) => {
-          fetch(url, { mode: 'no-cors' })
-            .then((res) => {
-              cache.put(url, res);
-            })
-            .catch(() => {});
-        });
-      });
-    }
+  if (event.data.type === 'CACHE_CATALOG_OFFLINE' || event.data.type === 'CACHE_URLS') {
+    const extraUrls = Array.isArray(event.data.urls) ? event.data.urls : [];
+    const targetImages = Array.from(new Set([...BLEND_IMAGE_ASSETS, ...extraUrls])).filter(Boolean);
+    event.waitUntil(
+      (async () => {
+        const [catalogCount, imageCount] = await Promise.all([
+          precacheGroup(CATALOG_CACHE_NAME, CATALOG_DATA_ASSETS),
+          precacheGroup(IMAGE_CACHE_NAME, targetImages),
+        ]);
+        const payload = {
+          version: CACHE_VERSION,
+          catalogCached: catalogCount > 0,
+          cachedImages: imageCount,
+          totalImages: targetImages.length,
+          timestamp: Date.now(),
+        };
+        if (event.source && typeof event.source.postMessage === 'function') {
+          event.source.postMessage({ type: 'TALCHA_OFFLINE_READY', payload });
+        }
+        await broadcastToClients({ type: 'TALCHA_OFFLINE_READY', payload });
+      })()
+    );
   }
 
-  // Scheduled simulated alert
   if (event.data.type === 'SCHEDULE_SIMULATED_ALERT') {
     const { delayMs, title, options } = event.data;
     setTimeout(() => {
@@ -533,8 +636,8 @@ self.addEventListener('message', (event) => {
         title,
         Object.assign(
           {
-            icon: '/icon.svg',
-            badge: '/icon.svg',
+            icon: '/icon-192.png',
+            badge: '/icon-192.png',
             vibrate: [200, 100, 200],
             tag: 'talcha-scheduled-' + Date.now(),
             actions: [
@@ -548,12 +651,72 @@ self.addEventListener('message', (event) => {
     }, delayMs || 5000);
   }
 
-  // Skip waiting command
+  if (event.data.type === 'SYNC_SEASONAL_REMINDERS') {
+    const incoming = Array.isArray(event.data.reminders) ? event.data.reminders : [];
+    if (!self.__talchaScheduledTimers) {
+      self.__talchaScheduledTimers = new Map();
+    }
+    self.__talchaScheduledTimers.forEach((timerId) => clearTimeout(timerId));
+    self.__talchaScheduledTimers.clear();
+
+    const nowMs = Date.now();
+    // Queue near-term reminders (within next 2 hours) inside active Service Worker
+    incoming.slice(0, 20).forEach((rem) => {
+      if (!rem || !rem.id || !rem.scheduledForIso) return;
+      const targetMs = Date.parse(rem.scheduledForIso);
+      if (Number.isNaN(targetMs)) return;
+      const delayMs = targetMs - nowMs;
+      if (delayMs > 0 && delayMs <= 2 * 60 * 60 * 1000) {
+        const timerId = setTimeout(() => {
+          self.registration.showNotification(
+            rem.title || 'Talchá • Lembrete Sazonal B2B',
+            {
+              body:
+                rem.message ||
+                `Período sazonal ativo para ${rem.blendName || 'seu catálogo B2B'}.`,
+              icon: '/icon-192.png',
+              badge: '/icon-192.png',
+              tag: `talcha-seasonal-sw-${rem.id}`,
+              vibrate: [180, 90, 180],
+              data: {
+                url: '/?mode=catalogo',
+                type: rem.topic === 'new_blend_launches' ? 'launch' : 'restock',
+                blendId: rem.blendId,
+                blendName: rem.blendName,
+                topic: rem.topic || 'seasonal_stock_restock',
+                reminderId: rem.id,
+              },
+              actions: [
+                { action: 'open_catalog', title: 'Ver no Catálogo' },
+                { action: 'contact_whatsapp', title: 'WhatsApp B2B' },
+              ],
+            }
+          );
+          broadcastToClients({
+            type: 'TALCHA_FCM_PUSH_RECEIVED',
+            payload: {
+              title: rem.title,
+              body: rem.message,
+              data: {
+                blendId: rem.blendId,
+                blendName: rem.blendName,
+                topic: rem.topic || 'seasonal_stock_restock',
+                reminderId: rem.id,
+                url: '/?mode=catalogo',
+              },
+              timestamp: Date.now(),
+            },
+          });
+        }, Math.max(250, delayMs));
+        self.__talchaScheduledTimers.set(rem.id, timerId);
+      }
+    });
+  }
+
   if (event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   }
 
-  // Ping / health check
   if (event.data.type === 'PING') {
     if (event.source) {
       event.source.postMessage({

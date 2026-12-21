@@ -18,6 +18,7 @@ export interface CartaBlendItem {
   };
   roleInMenu?: string;
   serviceTip?: string;
+  pairingTip?: string;
 }
 
 export interface CartaPdfPreviewModalProps {
@@ -34,12 +35,17 @@ export interface CartaPdfPreviewModalProps {
   strategicRationale?: string;
   language?: 'pt' | 'en' | 'es';
   items: CartaBlendItem[];
+  dicasHarmonizacao?: Record<string, string>;
   initialMode?: 'executive' | 'customer';
   initialTheme?: 'editorial' | 'clean_print';
+  initialWatermarkText?: string;
+  initialWatermarkOpacity?: number;
   onDownloadPdf?: (opts: {
     mode: 'executive' | 'customer';
     theme: 'editorial' | 'clean_print';
     language: 'pt' | 'en' | 'es';
+    watermarkText: string;
+    watermarkOpacity: number;
   }) => Promise<void> | void;
   isDownloading?: boolean;
   hasDownloaded?: boolean;
@@ -81,6 +87,7 @@ const TRANSLATIONS = {
     itemsCount: 'chás selecionados',
     continuationSuffix: '(Continuação)',
     extractionAndService: 'Ritual de Infusão',
+    customPairingTip: 'Dica de Harmonização',
     pairings: 'Harmoniza com',
     page: 'Página',
     of: 'de',
@@ -121,6 +128,12 @@ const TRANSLATIONS = {
     supportTitleExact: 'Atendimento Comercial B2B Dedicado',
     supportSub: 'Consultoria de Contas · Kit de Amostras & Tabela Corporativa',
     supportDesc: 'Solicite prova sensorial sem compromisso, condições para rede e enxoval personalizado.',
+    watermarkLabel: "Marca d'água",
+    watermarkPlaceholder: 'Nome do estabelecimento ou marca personalizada',
+    watermarkOpacityLabel: 'Transparência',
+    watermarkUseVenue: 'Usar estabelecimento',
+    watermarkUseOfficial: 'Talchá Oficial',
+    watermarkHide: 'Sem marca',
   },
   en: {
     previewHeaderTitle: 'A4 Editorial Tea Menu Preview',
@@ -157,6 +170,7 @@ const TRANSLATIONS = {
     continuationSuffix: '(Continuation)',
     extractionAndService: 'Steeping Ritual',
     pairings: 'Pairs with',
+    customPairingTip: 'Pairing Tip',
     page: 'Page',
     of: 'of',
     footerContact: 'Talchá Specialty Teas · www.talcha.com.br · comercial@talcha.com.br · (11) 92596-3961',
@@ -196,6 +210,12 @@ const TRANSLATIONS = {
     supportTitleExact: 'Dedicated B2B Account Management',
     supportSub: 'Commercial Specialist · Tasting Kit & Wholesale Tiers',
     supportDesc: 'Complimentary tasting samples, group pricing, and branded menu support.',
+    watermarkLabel: 'Watermark',
+    watermarkPlaceholder: 'Partner venue name or custom text',
+    watermarkOpacityLabel: 'Transparency',
+    watermarkUseVenue: 'Use venue name',
+    watermarkUseOfficial: 'Talchá Official',
+    watermarkHide: 'Hide',
   },
   es: {
     previewHeaderTitle: 'Vista Previa Editorial A4 de la Carta',
@@ -232,6 +252,7 @@ const TRANSLATIONS = {
     continuationSuffix: '(Continuación)',
     extractionAndService: 'Ritual de Infusión',
     pairings: 'Marida con',
+    customPairingTip: 'Nota de Maridaje',
     page: 'Página',
     of: 'de',
     footerContact: 'Talchá Tés Especiales · www.talcha.com.br · comercial@talcha.com.br · (11) 92596-3961',
@@ -271,6 +292,12 @@ const TRANSLATIONS = {
     supportTitleExact: 'Atención Comercial B2B Dedicada',
     supportSub: 'Asesor Comercial · Kit de Cata & Lista Corporativa',
     supportDesc: 'Envío de muestras de cata, tarifas por volumen y carta personalizada.',
+    watermarkLabel: 'Marca de agua',
+    watermarkPlaceholder: 'Nombre del establecimiento o texto personalizado',
+    watermarkOpacityLabel: 'Transparencia',
+    watermarkUseVenue: 'Usar establecimiento',
+    watermarkUseOfficial: 'Talchá Oficial',
+    watermarkHide: 'Ocultar',
   },
 } as const;
 
@@ -322,13 +349,17 @@ export default function CartaPdfPreviewModal({
   audienceProfile,
   operatingHours,
   menuHighlights,
+  serviceFormat,
   cartaTitle,
   cartaSubtitle,
   strategicRationale,
   language = 'pt',
   items = [],
+  dicasHarmonizacao = {},
   initialMode = 'executive',
   initialTheme = 'editorial',
+  initialWatermarkText,
+  initialWatermarkOpacity,
   onDownloadPdf,
   isDownloading = false,
   hasDownloaded = false,
@@ -346,9 +377,45 @@ export default function CartaPdfPreviewModal({
       return null;
     }
   });
+  const [watermarkText, setWatermarkText] = useState<string>(() => {
+    if (initialWatermarkText !== undefined) return initialWatermarkText;
+    try {
+      const saved = localStorage.getItem('talcha_carta_watermark_text');
+      if (saved !== null) return saved;
+    } catch {}
+    return (establishmentName || '').trim() || 'Talchá B2B Oficial';
+  });
+  const [watermarkOpacity, setWatermarkOpacity] = useState<number>(() => {
+    if (typeof initialWatermarkOpacity === 'number' && Number.isFinite(initialWatermarkOpacity)) {
+      return Math.max(0, Math.min(0.25, initialWatermarkOpacity));
+    }
+    try {
+      const savedOp = localStorage.getItem('talcha_carta_watermark_opacity');
+      if (savedOp !== null && savedOp !== '') {
+        const parsed = parseFloat(savedOp);
+        if (Number.isFinite(parsed)) return Math.max(0, Math.min(0.25, parsed));
+      }
+    } catch {}
+    return 0.06;
+  });
   const [localDownloading, setLocalDownloading] = useState<boolean>(false);
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+
+  const updateWatermark = (nextText: string, nextOpacity: number) => {
+    const clampedOpacity = Math.max(0, Math.min(0.25, nextOpacity));
+    setWatermarkText(nextText);
+    setWatermarkOpacity(clampedOpacity);
+    try {
+      localStorage.setItem('talcha_carta_watermark_text', nextText);
+      localStorage.setItem('talcha_carta_watermark_opacity', String(clampedOpacity));
+      window.dispatchEvent(
+        new CustomEvent('talcha_watermark_updated', {
+          detail: { text: nextText, opacity: clampedOpacity },
+        })
+      );
+    } catch {}
+  };
 
   useEffect(() => {
     setPreviewLang(language);
@@ -364,9 +431,29 @@ export default function CartaPdfPreviewModal({
         } catch {}
       }
     };
+    const syncWatermark = (ev?: any) => {
+      if (ev?.detail && typeof ev.detail === 'object') {
+        if (typeof ev.detail.text === 'string') setWatermarkText(ev.detail.text);
+        if (typeof ev.detail.opacity === 'number' && Number.isFinite(ev.detail.opacity)) {
+          setWatermarkOpacity(Math.max(0, Math.min(0.25, ev.detail.opacity)));
+        }
+      }
+    };
     window.addEventListener('talcha_logo_updated', syncLogo as EventListener);
-    return () => window.removeEventListener('talcha_logo_updated', syncLogo as EventListener);
+    window.addEventListener('talcha_watermark_updated', syncWatermark as EventListener);
+    return () => {
+      window.removeEventListener('talcha_logo_updated', syncLogo as EventListener);
+      window.removeEventListener('talcha_watermark_updated', syncWatermark as EventListener);
+    };
   }, []);
+
+  useEffect(() => {
+    if (initialWatermarkText !== undefined) return;
+    try {
+      if (localStorage.getItem('talcha_carta_watermark_text') !== null) return;
+    } catch {}
+    setWatermarkText((establishmentName || '').trim() || 'Talchá B2B Oficial');
+  }, [establishmentName, isOpen, initialWatermarkText]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -426,6 +513,44 @@ export default function CartaPdfPreviewModal({
 
   const bridgeCatalog = (globalThis as any).__TALCHA_DASHBOARD_BRIDGE__?.catalog;
   const localizedItems = useMemo(() => {
+    const normKey = (v: unknown) =>
+      String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .split('(')[0]
+        .trim()
+        .toLowerCase();
+    const toSlug = (v: unknown) =>
+      normKey(v).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+
+    const findTipInMap = (entry: CartaBlendItem, localizedBlend: any): string => {
+      const direct =
+        (typeof entry?.pairingTip === 'string' && entry.pairingTip.trim()) ||
+        (typeof (entry as any)?.dicaHarmonizacao === 'string' &&
+          (entry as any).dicaHarmonizacao.trim());
+      if (direct) return direct;
+      if (!dicasHarmonizacao || typeof dicasHarmonizacao !== 'object') return '';
+      const rawCandidates = [
+        entry?.blend?.id,
+        localizedBlend?.id,
+        entry?.blend?.name,
+        localizedBlend?.name,
+      ].filter(Boolean) as string[];
+      for (const c of rawCandidates) {
+        const v = dicasHarmonizacao[c];
+        if (typeof v === 'string' && v.trim()) return v.trim();
+      }
+      const normSet = new Set(rawCandidates.map(normKey).filter(Boolean));
+      const slugSet = new Set(rawCandidates.map(toSlug).filter(Boolean));
+      for (const [k, v] of Object.entries(dicasHarmonizacao)) {
+        if (typeof v !== 'string' || !v.trim()) continue;
+        if (normSet.has(normKey(k)) || slugSet.has(toSlug(k))) {
+          return v.trim();
+        }
+      }
+      return '';
+    };
+
     return (Array.isArray(items) ? items : []).map((entry) => {
       const localizedBlend = bridgeCatalog?.localizeProduct
         ? bridgeCatalog.localizeProduct(entry.blend, previewLang)
@@ -433,13 +558,15 @@ export default function CartaPdfPreviewModal({
       const localizedCat = bridgeCatalog?.localizeCategory
         ? bridgeCatalog.localizeCategory(localizedBlend.category, previewLang)
         : localizedBlend.category || '';
+      const resolvedPairingTip = findTipInMap(entry, localizedBlend);
       return {
         ...entry,
+        pairingTip: resolvedPairingTip || entry.pairingTip,
         localizedBlend,
         localizedCat: String(localizedCat || '').toUpperCase(),
       };
     });
-  }, [items, previewLang, bridgeCatalog]);
+  }, [items, previewLang, bridgeCatalog, dicasHarmonizacao]);
 
   // Paginate items so each A4 page maintains exact breathing room before its footer
   const blendPages = useMemo(() => {
@@ -471,7 +598,13 @@ export default function CartaPdfPreviewModal({
   const handleDownloadClick = async () => {
     if (isDownloading || localDownloading) return;
     if (onDownloadPdf) {
-      await onDownloadPdf({ mode: docMode, theme: paperTheme, language: previewLang });
+      await onDownloadPdf({
+        mode: docMode,
+        theme: paperTheme,
+        language: previewLang,
+        watermarkText,
+        watermarkOpacity,
+      });
       return;
     }
     const fallbackPdf = (globalThis as any).__TALCHA_DASHBOARD_BRIDGE__?.pdf;
@@ -484,14 +617,18 @@ export default function CartaPdfPreviewModal({
           audienceProfile,
           operatingHours,
           menuHighlights,
+          serviceFormat,
           cartaTitle,
           cartaSubtitle,
           strategicRationale,
           language: previewLang,
           theme: paperTheme,
           mode: docMode,
-          items,
+          items: localizedItems,
+          dicasHarmonizacao: dicasHarmonizacao || {},
           clientLogoDataUrl: clientLogo,
+          watermarkText,
+          watermarkOpacity,
         });
       } finally {
         setLocalDownloading(false);
@@ -731,24 +868,85 @@ export default function CartaPdfPreviewModal({
           </div>
         </div>
 
-        {/* Right Brewing Box matching PDF boxX 147..193.5 */}
+        {/* Right Brewing & Pairing Box beside each blend */}
         <div
-          className="w-[176px] shrink-0 rounded-[5px] border px-2.5 py-2 flex flex-col justify-center"
+          className="w-[196px] shrink-0 rounded-[5px] border px-2.5 py-2 flex flex-col justify-center gap-1"
           style={{ backgroundColor: softFillHex, borderColor: borderHex }}
         >
-          <div className="text-[8.5px] font-bold uppercase tracking-wider text-[#8B2635] leading-none">
-            {m.extractionAndService}
+          <div>
+            <div className="text-[8.5px] font-bold uppercase tracking-wider text-[#8B2635] leading-none">
+              {m.extractionAndService}
+            </div>
+            <div className="text-[11px] font-bold text-[#1E1B18] mt-1 leading-tight tabular-nums">
+              {b.brewGuide?.tempC || '90°C'} · {b.brewGuide?.infusionTime || '3 min'}
+            </div>
+            {entry.serviceTip && (
+              <div className="text-[9px] text-[#696256] mt-0.5 leading-snug line-clamp-2">
+                {entry.serviceTip}
+              </div>
+            )}
           </div>
-          <div className="text-[11px] font-bold text-[#1E1B18] mt-1 leading-tight tabular-nums">
-            {b.brewGuide?.tempC || '90°C'} · {b.brewGuide?.infusionTime || '3 min'}
-          </div>
-          {entry.serviceTip && (
-            <div className="text-[9px] text-[#696256] mt-1 leading-snug line-clamp-2">
-              {entry.serviceTip}
+          {entry.pairingTip && (
+            <div
+              className="pt-1 border-t"
+              style={{ borderColor: borderHex }}
+            >
+              <div className="text-[8px] font-bold uppercase tracking-wider text-[#A05C2C] leading-none">
+                {m.customPairingTip}
+              </div>
+              <div className="text-[9.5px] font-medium text-[#1E1B18] mt-0.5 leading-snug">
+                {entry.pairingTip}
+              </div>
             </div>
           )}
         </div>
       </div>
+    );
+  };
+
+  const renderWatermarkOverlay = (pageKey: string) => {
+    const cleanText = watermarkText.trim().slice(0, 48);
+    if (!cleanText || watermarkOpacity <= 0.001) return null;
+    const len = cleanText.length;
+    const fontPx = len <= 18 ? 29 : Math.max(15, Math.min(28, Math.round((29 * 18) / len)));
+    const tileW = len <= 18 ? 286 : Math.min(440, Math.max(290, Math.round(len * 15)));
+    const tileH = 218;
+    const patternId = `talcha-wm-pat-${pageKey}`;
+
+    return (
+      <svg
+        aria-hidden="true"
+        className="pointer-events-none select-none absolute inset-0 w-full h-full z-20"
+        viewBox="0 0 794 1123"
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <pattern
+            id={patternId}
+            width={tileW}
+            height={tileH}
+            patternUnits="userSpaceOnUse"
+            patternTransform="rotate(-35)"
+          >
+            <text
+              x={tileW / 2}
+              y={tileH / 2}
+              textAnchor="middle"
+              dominantBaseline="central"
+              fill="#8B2635"
+              fillOpacity={watermarkOpacity}
+              style={{
+                fontFamily: 'Georgia, "Times New Roman", serif',
+                fontWeight: 700,
+                fontSize: `${fontPx}px`,
+              }}
+            >
+              {cleanText}
+            </text>
+          </pattern>
+        </defs>
+        <rect width="794" height="1123" fill={`url(#${patternId})`} />
+      </svg>
     );
   };
 
@@ -874,6 +1072,7 @@ export default function CartaPdfPreviewModal({
               </div>
 
               {renderPageFooter(pageIdx + 1)}
+              {renderWatermarkOverlay(`p${pageIdx + 1}`)}
             </article>
           );
         })}
@@ -1070,6 +1269,7 @@ export default function CartaPdfPreviewModal({
             </div>
 
             {renderPageFooter(totalPages)}
+            {renderWatermarkOverlay('exec-p2')}
           </article>
         )}
       </div>
@@ -1265,6 +1465,94 @@ export default function CartaPdfPreviewModal({
                       <line x1="6" y1="6" x2="18" y2="18" />
                     </svg>
                   </button>
+                </div>
+              </div>
+
+              {/* Watermark & Transparency Live Control Bar (Hidden when printing to A4) */}
+              <div
+                data-print-hide="true"
+                className="no-print bg-[#FAF7F2] dark:bg-[#221D18] border-b border-[#E5DACB] dark:border-[#352C23] px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0"
+              >
+                <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
+                  <label
+                    htmlFor="carta-preview-watermark-input"
+                    className="text-[11px] font-bold uppercase tracking-wider text-[#8B2635] dark:text-[#F3D78E] whitespace-nowrap"
+                  >
+                    {m.watermarkLabel}:
+                  </label>
+                  <input
+                    id="carta-preview-watermark-input"
+                    type="text"
+                    maxLength={48}
+                    value={watermarkText}
+                    onChange={(ev) => updateWatermark(ev.target.value, watermarkOpacity)}
+                    placeholder={m.watermarkPlaceholder}
+                    className="flex-1 min-w-[180px] max-w-xs px-3 py-1.5 rounded-lg border border-[#D8CBB8] dark:border-[#44392E] bg-white dark:bg-[#171411] text-xs font-medium text-[#1E1B18] dark:text-[#FAF7F2] focus:outline-none focus:ring-1 focus:ring-[#8B2635]"
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {establishmentName?.trim() &&
+                      watermarkText.trim() !== establishmentName.trim() && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateWatermark(
+                              establishmentName.trim(),
+                              watermarkOpacity <= 0 ? 0.06 : watermarkOpacity
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-md border border-[#C68A36] bg-white dark:bg-[#1A1613] hover:bg-[#F3ECE1] text-[#8B2635] dark:text-[#F3D78E] text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          {m.watermarkUseVenue}
+                        </button>
+                      )}
+                    {watermarkText.trim() !== 'Talchá B2B Oficial' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateWatermark(
+                            'Talchá B2B Oficial',
+                            watermarkOpacity <= 0 ? 0.06 : watermarkOpacity
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-md border border-[#DDD2C2] dark:border-[#3D3329] bg-white dark:bg-[#1A1613] hover:bg-[#F3ECE1] text-[#5C564D] dark:text-[#C2B8AA] text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        {m.watermarkUseOfficial}
+                      </button>
+                    )}
+                    {watermarkText.trim() !== '' && watermarkOpacity > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => updateWatermark(watermarkText, 0)}
+                        className="px-2 py-1 rounded-md text-[#696256] dark:text-[#A8A095] hover:text-[#1E1B18] dark:hover:text-white text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        {m.watermarkHide}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  <label
+                    htmlFor="carta-preview-watermark-opacity"
+                    className="text-[11px] font-semibold text-[#5C564D] dark:text-[#C2B8AA] whitespace-nowrap"
+                  >
+                    {m.watermarkOpacityLabel}
+                  </label>
+                  <input
+                    id="carta-preview-watermark-opacity"
+                    type="range"
+                    min={0}
+                    max={25}
+                    step={1}
+                    value={Math.round(watermarkOpacity * 100)}
+                    onChange={(ev) =>
+                      updateWatermark(watermarkText, Number(ev.target.value) / 100)
+                    }
+                    className="w-28 sm:w-36 accent-[#8B2635] cursor-pointer"
+                  />
+                  <span className="w-10 text-right text-xs font-mono font-bold text-[#8B2635] dark:text-[#F3D78E] tabular-nums">
+                    {Math.round(watermarkOpacity * 100)}%
+                  </span>
                 </div>
               </div>
 
