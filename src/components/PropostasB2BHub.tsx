@@ -16,8 +16,10 @@ import {
   Clock,
   Copy,
   Download,
+  ExternalLink,
   FileCheck2,
   FileText,
+  Link2,
   LogIn,
   MessageCircle,
   PencilLine,
@@ -25,12 +27,21 @@ import {
   RefreshCw,
   Search,
   Send,
+  Share2,
   ShieldCheck,
+  ShieldOff,
   Trash2,
   TrendingUp,
   X,
   XCircle,
 } from 'lucide-react';
+import {
+  buildPropostaShareUrl,
+  copyPropostaShareUrl,
+  decodeSharedPropostaDoc,
+  generatePropostaShareId,
+  type SharedPropostaSnapshot,
+} from '../utils/sharedPropostaService';
 
 export type PropostaB2BStatus =
   | 'pendente'
@@ -194,9 +205,23 @@ function emitSummaryEvent(list: PropostaB2BDoc[]) {
       (p) => p.status === 'pendente' || p.status === 'em_analise' || p.status === 'ajustes_solicitados'
     ).length;
     const approvedCount = list.filter((p) => p.status === 'aprovada').length;
+    const revisionsCount = list.filter((p) => p.status === 'ajustes_solicitados').length;
+    const approvedMonthly = list
+      .filter((p) => p.status === 'aprovada')
+      .reduce((acc, p) => acc + (Number(p.valorMensalEstimado) || 0), 0);
+    const openMonthly = list
+      .filter((p) => p.status !== 'aprovada' && p.status !== 'recusada')
+      .reduce((acc, p) => acc + (Number(p.valorMensalEstimado) || 0), 0);
     window.dispatchEvent(
       new CustomEvent('talcha_propostas_summary', {
-        detail: { total: list.length, pendingCount, approvedCount },
+        detail: {
+          total: list.length,
+          pendingCount,
+          approvedCount,
+          revisionsCount,
+          approvedMonthly,
+          openMonthly,
+        },
       })
     );
   } catch {
@@ -245,7 +270,11 @@ export default function PropostasB2BHub({
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
+  const [sharingId, setSharingId] = useState<string | null>(null);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
   const [exportingPdfId, setExportingPdfId] = useState<string | null>(null);
+  const [sharedMap, setSharedMap] = useState<Record<string, SharedPropostaSnapshot>>({});
 
   // Create form drawer state
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -325,11 +354,20 @@ export default function PropostasB2BHub({
       setFormTitulo(sanitizeStr(draftOverride.titulo, CONSTRAINTS.MAX_TITULO_LEN, 'Proposta Carta de Chás Signature'));
       setFormEstab(sanitizeStr(draftOverride.estabelecimento, CONSTRAINTS.MAX_ESTAB_LEN, ''));
       setFormSegmento(sanitizeStr(draftOverride.segmento, CONSTRAINTS.MAX_SEG_LEN, 'Restaurante'));
+      if (draftOverride.formatoServico) {
+        setFormFormato(sanitizeStr(draftOverride.formatoServico, CONSTRAINTS.MAX_FORMATO_LEN, 'Serviço de Salão · Infusor Vapt Vupt'));
+      }
       if (draftOverride.blends?.length) {
         setFormBlendsText(draftOverride.blends.slice(0, CONSTRAINTS.MAX_BLENDS).join(', '));
       }
       if (Number(draftOverride.xicarasDia) > 0) setFormXicarasDia(Number(draftOverride.xicarasDia));
       if (Number(draftOverride.precoVendaXicara) > 0) setFormPrecoXicara(Number(draftOverride.precoVendaXicara));
+      if (Number(draftOverride.investimentoInicial) >= 0 && draftOverride.investimentoInicial !== undefined && draftOverride.investimentoInicial !== null) {
+        setFormInvestInicial(Math.round(Number(draftOverride.investimentoInicial)));
+      }
+      if (typeof draftOverride.observacoes === 'string' && draftOverride.observacoes.trim()) {
+        setFormObs(sanitizeStr(draftOverride.observacoes, CONSTRAINTS.MAX_OBS_LEN));
+      }
       (globalThis as any).__TALCHA_PROPOSTA_DRAFT__ = null;
     } else if (latestCarta) {
       setFormTitulo(
@@ -345,8 +383,12 @@ export default function PropostasB2BHub({
     setShowCreateForm(true);
   }, [bridge.storage]);
 
-  // Listen for external "create proposal" requests (e.g. from Carta/Simulator/Header CTA)
+  // Listen for external "create proposal" requests (e.g. from Carta/Simulator/Cotacao/Header CTA)
   useEffect(() => {
+    // Handle cold-load handoff when draft was set before lazy chunk finished mounting
+    if ((globalThis as any).__TALCHA_PROPOSTA_DRAFT__) {
+      openCreateFromContext();
+    }
     const onRequestNew = () => openCreateFromContext();
     window.addEventListener('talcha_open_new_proposta', onRequestNew);
     return () => window.removeEventListener('talcha_open_new_proposta', onRequestNew);
@@ -474,6 +516,47 @@ export default function PropostasB2BHub({
         return tb.localeCompare(ta);
       });
 
+      // Also fetch linked /shared_propostas owned by seller/admin in parallel (bounded limit 50)
+      const sharedQuery: Record<string, any> = {
+        from: [{ collectionId: 'shared_propostas' }],
+        limit: 50,
+      };
+      if (!isAdmin) {
+        sharedQuery.where = structuredQuery.where;
+      }
+      const nextSharedMap: Record<string, SharedPropostaSnapshot> = {};
+      try {
+        const sRes = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ structuredQuery: sharedQuery }),
+        });
+        if (sRes.ok) {
+          const sJson = await sRes.json();
+          if (Array.isArray(sJson)) {
+            for (const entry of sJson) {
+              if (entry && entry.document) {
+                const sp = decodeSharedPropostaDoc(entry.document);
+                if (sp && sp.sourcePropostaId) {
+                  const prev = nextSharedMap[sp.sourcePropostaId];
+                  const prevTs = prev?.updatedAt || prev?.createdAt || '';
+                  const curTs = sp.updatedAt || sp.createdAt || '';
+                  if (!prev || curTs >= prevTs) {
+                    nextSharedMap[sp.sourcePropostaId] = sp;
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // non-blocking secondary fetch
+      }
+
+      setSharedMap(nextSharedMap);
       setPropostas(rows);
       emitSummaryEvent(rows);
       if (rows.length > 0 && !expandedId) {
@@ -827,14 +910,217 @@ export default function PropostasB2BHub({
     }
   };
 
+  const handlePublishShareLink = async (prop: PropostaB2BDoc) => {
+    if (!uid || !fb?.db || !fb?.setDoc || !fb?.updateDoc || !fb?.doc) {
+      setIsAuthModalOpen?.(true);
+      return;
+    }
+    if (!emailVerified) {
+      showToast(
+        'error',
+        localize(
+          'Confirme seu e-mail Google para gerar links de aprovação.',
+          'Verify your email to generate approval links.',
+          'Verifica tu correo para generar enlaces de aprobación.'
+        )
+      );
+      return;
+    }
+
+    setSharingId(prop.id);
+    try {
+      const existing = sharedMap[prop.id];
+      const shareId = existing?.id || generatePropostaShareId();
+      const ref = fb.doc(fb.db, 'shared_propostas', shareId);
+
+      const commonPayload: Record<string, any> = {
+        titulo: sanitizeStr(prop.titulo, CONSTRAINTS.MAX_TITULO_LEN),
+        estabelecimento: sanitizeStr(prop.estabelecimento, CONSTRAINTS.MAX_ESTAB_LEN),
+        segmento: sanitizeStr(prop.segmento, CONSTRAINTS.MAX_SEG_LEN, 'Restaurante'),
+        status: prop.status,
+        ativo: true,
+        valorMensalEstimado: Math.max(0, Math.min(500000, Number(prop.valorMensalEstimado) || 0)),
+        margemBrutaPct: Math.max(0, Math.min(100, Number(prop.margemBrutaPct) || 0)),
+        xicarasDia: Math.max(1, Math.min(5000, Number(prop.xicarasDia) || 1)),
+        precoVendaXicara: Math.max(1, Math.min(500, Number(prop.precoVendaXicara) || 16)),
+        itensCount: Math.max(1, Math.min(20, prop.blends.length || 1)),
+        blends: prop.blends.slice(0, CONSTRAINTS.MAX_BLENDS),
+        updatedAt: fb.serverTimestamp(),
+      };
+      if (prop.formatoServico) commonPayload.formatoServico = sanitizeStr(prop.formatoServico, CONSTRAINTS.MAX_FORMATO_LEN);
+      if (typeof prop.investimentoInicial === 'number') {
+        commonPayload.investimentoInicial = Math.max(0, Math.min(500000, prop.investimentoInicial));
+      }
+      if (prop.condicaoPagamento) commonPayload.condicaoPagamento = sanitizeStr(prop.condicaoPagamento, CONSTRAINTS.MAX_CONDICAO_LEN);
+      if (typeof prop.prazoEntregaDias === 'number') {
+        commonPayload.prazoEntregaDias = Math.max(1, Math.min(120, Math.round(prop.prazoEntregaDias)));
+      }
+      if (prop.validadeAte && /^\d{4}-\d{2}-\d{2}$/.test(prop.validadeAte)) {
+        commonPayload.validadeAte = prop.validadeAte;
+      }
+      if (prop.observacoesComerciais) {
+        commonPayload.observacoesComerciais = sanitizeStr(prop.observacoesComerciais, CONSTRAINTS.MAX_OBS_LEN);
+      }
+      if (prop.aprovadoPorNome) commonPayload.aprovadoPorNome = sanitizeStr(prop.aprovadoPorNome, CONSTRAINTS.MAX_APROV_NOME_LEN);
+      if (prop.aprovadoPorCargo) commonPayload.aprovadoPorCargo = sanitizeStr(prop.aprovadoPorCargo, CONSTRAINTS.MAX_APROV_CARGO_LEN);
+      if (prop.numeroPedidoCompra) commonPayload.numeroPedidoCompra = sanitizeStr(prop.numeroPedidoCompra, CONSTRAINTS.MAX_PO_LEN);
+      if (prop.decisaoNota) commonPayload.decisaoNota = sanitizeStr(prop.decisaoNota, CONSTRAINTS.MAX_DECISAO_NOTA_LEN);
+      if (prop.decisaoEm) commonPayload.decisaoEm = sanitizeStr(prop.decisaoEm, 40);
+
+      if (existing) {
+        await fb.updateDoc(ref, commonPayload);
+      } else {
+        await fb.setDoc(ref, {
+          id: shareId,
+          uid,
+          ownerId: uid,
+          sourcePropostaId: prop.id,
+          codigo: prop.codigo,
+          ...commonPayload,
+          createdAt: fb.serverTimestamp(),
+        });
+      }
+
+      const url = buildPropostaShareUrl(shareId);
+      await copyPropostaShareUrl(url);
+      setCopiedLinkId(prop.id);
+      window.setTimeout(() => setCopiedLinkId(null), 3000);
+      setSharedMap((prev) => ({
+        ...prev,
+        [prop.id]: {
+          ...(existing || {}),
+          id: shareId,
+          uid,
+          ownerId: uid,
+          sourcePropostaId: prop.id,
+          codigo: prop.codigo,
+          ...commonPayload,
+          ativo: true,
+          updatedAt: new Date().toISOString(),
+        } as SharedPropostaSnapshot,
+      }));
+      haptics?.success?.();
+      showToast(
+        'success',
+        localize(
+          'Link de aprovação copiado! Envie ao comprador para aprovação direta.',
+          'Approval link copied! Send it to the buyer for direct approval.',
+          '¡Enlace de aprobación copiado! Envíalo al comprador.'
+        )
+      );
+    } catch {
+      showToast(
+        'error',
+        localize(
+          'Não foi possível gerar o link de aprovação.',
+          'Could not generate the approval link.',
+          'No se pudo generar el enlace.'
+        )
+      );
+    } finally {
+      setSharingId(null);
+    }
+  };
+
+  const handleCopyExistingShareLink = async (prop: PropostaB2BDoc, shareId: string) => {
+    const url = buildPropostaShareUrl(shareId);
+    const ok = await copyPropostaShareUrl(url);
+    if (ok) {
+      setCopiedLinkId(prop.id);
+      window.setTimeout(() => setCopiedLinkId(null), 2500);
+      showToast(
+        'success',
+        localize('Link do cliente copiado!', 'Client link copied!', '¡Enlace del cliente copiado!')
+      );
+    }
+  };
+
+  const handleRevokeShareLink = async (prop: PropostaB2BDoc, shared: SharedPropostaSnapshot) => {
+    if (!uid || !fb?.db || !fb?.updateDoc || !fb?.doc) return;
+    setSharingId(prop.id);
+    try {
+      const ref = fb.doc(fb.db, 'shared_propostas', shared.id);
+      await fb.updateDoc(ref, {
+        ativo: false,
+        updatedAt: fb.serverTimestamp(),
+      });
+      setSharedMap((prev) => ({
+        ...prev,
+        [prop.id]: { ...shared, ativo: false, updatedAt: new Date().toISOString() },
+      }));
+      showToast(
+        'success',
+        localize('Link de aprovação revogado.', 'Approval link revoked.', 'Enlace revocado.')
+      );
+    } catch {
+      showToast(
+        'error',
+        localize('Não foi possível revogar o link.', 'Could not revoke link.', 'No se pudo revocar el enlace.')
+      );
+    } finally {
+      setSharingId(null);
+    }
+  };
+
+  const hasNewBuyerDecision = (prop: PropostaB2BDoc, shared?: SharedPropostaSnapshot): boolean => {
+    if (!shared || !shared.decisaoEm) return false;
+    if (!['aprovada', 'ajustes_solicitados', 'recusada'].includes(shared.status)) return false;
+    if (!prop.decisaoEm) return true;
+    return shared.decisaoEm > prop.decisaoEm || shared.status !== prop.status;
+  };
+
+  const handleSyncBuyerDecision = async (prop: PropostaB2BDoc, shared: SharedPropostaSnapshot) => {
+    if (!uid || !fb?.db || !fb?.updateDoc || !fb?.doc) return;
+    setSyncingId(prop.id);
+    try {
+      const ref = fb.doc(fb.db, 'propostas_b2b', prop.id);
+      const payload: Record<string, any> = {
+        status: shared.status,
+        decisaoEm: shared.decisaoEm || new Date().toISOString().slice(0, 30),
+        updatedAt: fb.serverTimestamp(),
+      };
+      if (shared.aprovadoPorNome) payload.aprovadoPorNome = shared.aprovadoPorNome;
+      if (shared.aprovadoPorCargo) payload.aprovadoPorCargo = shared.aprovadoPorCargo;
+      if (shared.numeroPedidoCompra) payload.numeroPedidoCompra = shared.numeroPedidoCompra;
+      if (shared.decisaoNota) payload.decisaoNota = shared.decisaoNota;
+      await fb.updateDoc(ref, payload);
+      haptics?.success?.();
+      showToast(
+        'success',
+        localize(
+          `Decisão do cliente sincronizada em ${prop.codigo}!`,
+          `Buyer decision synced to ${prop.codigo}!`,
+          `¡Decisión sincronizada en ${prop.codigo}!`
+        )
+      );
+      await fetchPropostas();
+    } catch {
+      showToast(
+        'error',
+        localize(
+          'Não foi possível sincronizar a decisão do cliente.',
+          'Could not sync buyer decision.',
+          'No se pudo sincronizar la decisión.'
+        )
+      );
+    } finally {
+      setSyncingId(null);
+    }
+  };
+
   const handleExportPdf = async (prop: PropostaB2BDoc) => {
     setExportingPdfId(prop.id);
     try {
       const loader = (globalThis as any).__TALCHA_LOAD_FINANCIAL_PDF__;
-      const mod =
+      const jsPdfLoader = (globalThis as any).__TALCHA_LOAD_JSPDF__;
+      const [mod, loadedJsPdf] = await Promise.all([
         (globalThis as any).__TALCHA_FINANCIAL_CARTA_PDF__ ||
-        (typeof loader === 'function' ? await loader() : null);
+          (typeof loader === 'function' ? loader() : null),
+        (globalThis as any).__TALCHA_JSPDF__ ||
+          (typeof jsPdfLoader === 'function' ? jsPdfLoader() : null),
+      ]);
       if (mod && typeof mod.exportFinancialSummaryAndCartaPdf === 'function') {
+        const jsPdfCtor = loadedJsPdf || (globalThis as any).__TALCHA_JSPDF__;
         const monthlyCups = prop.xicarasDia * DAYS_PER_MONTH;
         const monthlyRevenue = monthlyCups * prop.precoVendaXicara;
         const monthlyCost = monthlyCups * COST_PER_CUP_BASE;
@@ -880,7 +1166,7 @@ export default function PropostasB2BHub({
           talchaLogoWhiteDataUrl: bridge.branding?.logoWhite || null,
           commercialPhone: commercialContact.phone,
           commercialEmail: commercialContact.email,
-          jsPDFCtor: (globalThis as any).__TALCHA_JSPDF__,
+          jsPDFCtor: jsPdfCtor,
           localizeBlend: bridge.catalog?.localizeProduct,
           localizeCategory: bridge.catalog?.localizeCategory,
         });
@@ -1055,13 +1341,13 @@ export default function PropostasB2BHub({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
           {uid && (
             <button
               type="button"
               onClick={() => fetchPropostas()}
               disabled={loading}
-              className="min-h-[40px] px-3 py-2 rounded-xl border border-[#DDD5C7] dark:border-[#383229] bg-white dark:bg-[#1F1C18] text-xs font-semibold text-[#554E44] dark:text-[#D1C8BB] hover:border-[#8B2635] inline-flex items-center gap-1.5 cursor-pointer"
+              className="flex-1 sm:flex-none min-h-[44px] px-3.5 py-2 rounded-xl border border-[#DDD5C7] dark:border-[#383229] bg-white dark:bg-[#1F1C18] text-xs font-semibold text-[#554E44] dark:text-[#D1C8BB] hover:border-[#8B2635] inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>{localize('Atualizar', 'Refresh', 'Actualizar')}</span>
@@ -1071,7 +1357,7 @@ export default function PropostasB2BHub({
             id="btn-nova-proposta-b2b"
             type="button"
             onClick={() => (uid ? openCreateFromContext() : setIsAuthModalOpen?.(true))}
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-[#8B2635] hover:bg-[#701D2A] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs cursor-pointer whitespace-nowrap"
+            className="flex-1 sm:flex-none min-h-[44px] px-4 py-2 rounded-xl bg-[#8B2635] hover:bg-[#701D2A] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
             <span>{localize('Nova Proposta', 'New Proposal', 'Nueva Propuesta')}</span>
@@ -1195,7 +1481,10 @@ export default function PropostasB2BHub({
 
           {/* Search & Status Filter Bar */}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5" role="tablist">
+            <div
+              className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 overflow-x-auto pb-1 -mx-1 px-1 snap-x"
+              role="tablist"
+            >
               {(
                 [
                   { id: 'todos', label: localize('Todas', 'All', 'Todas') },
@@ -1217,7 +1506,7 @@ export default function PropostasB2BHub({
                       playClick();
                       setStatusFilter(tab.id);
                     }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
+                    className={`min-h-[40px] sm:min-h-[36px] px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 snap-start ${
                       active
                         ? 'bg-[#1E1B18] dark:bg-[#FAF8F5] text-white dark:text-[#1E1B18]'
                         : 'bg-white dark:bg-[#191612] border border-[#E5DACB] dark:border-[#332D26] text-[#5C564D] dark:text-[#B8AFA2] hover:border-[#8B2635]'
@@ -1236,43 +1525,46 @@ export default function PropostasB2BHub({
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder={localize('Buscar código, casa ou PO...', 'Search code, venue or PO...', 'Buscar código o PO...')}
-                className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#DDD5C7] dark:border-[#383229] bg-white dark:bg-[#191612] text-xs text-[#1E1B18] dark:text-[#FAF8F5] focus:outline-none focus:ring-1 focus:ring-[#8B2635]"
+                className="w-full min-h-[44px] sm:min-h-[38px] pl-8 pr-3 py-2 rounded-xl border border-[#DDD5C7] dark:border-[#383229] bg-white dark:bg-[#191612] text-xs text-[#1E1B18] dark:text-[#FAF8F5] focus:outline-none focus:ring-1 focus:ring-[#8B2635]"
               />
             </div>
           </div>
 
-          {/* Create / Edit Proposal Drawer */}
+          {/* Create / Edit Proposal Drawer (Bottom sheet on mobile, inline panel on desktop) */}
           {showCreateForm && (
-            <form
-              onSubmit={handleSaveProposal}
-              className="rounded-2xl bg-[#FAF7F2] dark:bg-[#1B1814] border border-[#D8C5A3] dark:border-[#4A3B28] p-5 sm:p-6 space-y-5 shadow-xs"
-            >
-              <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E5DACB] dark:border-[#332D26]">
-                <div>
-                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#8B2635] dark:text-[#E88E9B]">
-                    {editingDraftId
-                      ? localize('Editar Proposta Comercial', 'Edit Commercial Proposal', 'Editar Propuesta')
-                      : localize('Nova Proposta B2B', 'New B2B Proposal', 'Nueva Propuesta B2B')}
-                  </span>
-                  <h2 className="font-serif-editorial text-xl font-bold text-[#1E1B18] dark:text-[#FAF8F5]">
-                    {localize(
-                      'Configure escopo, volume e condições comerciais',
-                      'Configure scope, volume & commercial terms',
-                      'Configura alcance, volumen y condiciones'
-                    )}
-                  </h2>
+            <div className="fixed inset-0 z-50 sm:static sm:inset-auto sm:z-auto flex items-end sm:block bg-black/50 sm:bg-transparent backdrop-blur-xs sm:backdrop-blur-none">
+              <form
+                onSubmit={handleSaveProposal}
+                className="w-full max-h-[92vh] sm:max-h-none overflow-y-auto sm:overflow-visible rounded-t-3xl sm:rounded-2xl bg-[#FAF7F2] dark:bg-[#1B1814] border-t sm:border border-[#D8C5A3] dark:border-[#4A3B28] p-5 sm:p-6 pb-24 sm:pb-6 space-y-5 shadow-2xl sm:shadow-xs"
+              >
+                <div className="sm:hidden w-10 h-1 rounded-full bg-[#CFC5B6] dark:bg-[#4A4136] mx-auto -mt-1 mb-1" />
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E5DACB] dark:border-[#332D26]">
+                  <div>
+                    <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#8B2635] dark:text-[#E88E9B]">
+                      {editingDraftId
+                        ? localize('Editar Proposta Comercial', 'Edit Commercial Proposal', 'Editar Propuesta')
+                        : localize('Nova Proposta B2B', 'New B2B Proposal', 'Nueva Propuesta B2B')}
+                    </span>
+                    <h2 className="font-serif-editorial text-xl font-bold text-[#1E1B18] dark:text-[#FAF8F5]">
+                      {localize(
+                        'Configure escopo, volume e condições comerciais',
+                        'Configure scope, volume & commercial terms',
+                        'Configura alcance, volumen y condiciones'
+                      )}
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={localize('Fechar formulário', 'Close form', 'Cerrar formulario')}
+                    onClick={() => {
+                      setShowCreateForm(false);
+                      setEditingDraftId(null);
+                    }}
+                    className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowCreateForm(false);
-                    setEditingDraftId(null);
-                  }}
-                  className="w-8 h-8 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
                 <label className="space-y-1">
@@ -1432,58 +1724,59 @@ export default function PropostasB2BHub({
                 </label>
               </div>
 
-              {/* Live preview strip */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-white dark:bg-[#12100E] border border-[#E5DACB] dark:border-[#332D26] text-xs">
-                <div className="flex flex-wrap items-center gap-4 tabular-nums">
-                  <span>
-                    <span className="text-[#706B63] dark:text-[#A8A095]">
-                      {localize('Receita Mensal:', 'Monthly Rev.:', 'Ingresos:')}{' '}
-                    </span>
-                    <strong className="text-[#1E1B18] dark:text-[#FAF8F5]">
-                      {formatBrl(formMetrics.revMes)}
-                    </strong>
-                  </span>
-                  <span>
-                    <span className="text-[#706B63] dark:text-[#A8A095]">
-                      {localize('Margem Bruta:', 'Gross Margin:', 'Margen:')}{' '}
-                    </span>
-                    <strong className="text-[#2E6B34] dark:text-[#7FE08A]">
-                      {formMetrics.margin.toFixed(1)}%
-                    </strong>
-                  </span>
-                  <span>
-                    <span className="text-[#706B63] dark:text-[#A8A095]">Blends: </span>
-                    <strong>{Math.max(1, formMetrics.blends.length)}</strong>
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowCreateForm(false);
-                      setEditingDraftId(null);
-                    }}
-                    className="px-3 py-2 rounded-lg border border-[#DDD5C7] dark:border-[#383229] text-xs font-semibold cursor-pointer"
-                  >
-                    {localize('Cancelar', 'Cancel', 'Cancelar')}
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={creating}
-                    className="px-4 py-2 rounded-lg bg-[#8B2635] hover:bg-[#701D2A] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Send className="w-3.5 h-3.5" />
+                {/* Live preview strip (sticky footer bar on mobile) */}
+                <div className="fixed sm:static bottom-0 left-0 right-0 z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:pb-3.5 sm:rounded-xl bg-white/95 sm:bg-white dark:bg-[#12100E]/95 sm:dark:bg-[#12100E] backdrop-blur-md sm:backdrop-blur-none border-t sm:border border-[#E5DACB] dark:border-[#332D26] text-xs shadow-lg sm:shadow-none">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
                     <span>
-                      {creating
-                        ? localize('Salvando...', 'Saving...', 'Guardando...')
-                        : editingDraftId
-                          ? localize('Salvar & Reenviar', 'Save & Resubmit', 'Guardar y Reenviar')
-                          : localize('Criar Proposta', 'Create Proposal', 'Crear Propuesta')}
+                      <span className="text-[#706B63] dark:text-[#A8A095]">
+                        {localize('Receita Mensal:', 'Monthly Rev.:', 'Ingresos:')}{' '}
+                      </span>
+                      <strong className="text-[#1E1B18] dark:text-[#FAF8F5]">
+                        {formatBrl(formMetrics.revMes)}
+                      </strong>
                     </span>
-                  </button>
+                    <span>
+                      <span className="text-[#706B63] dark:text-[#A8A095]">
+                        {localize('Margem Bruta:', 'Gross Margin:', 'Margen:')}{' '}
+                      </span>
+                      <strong className="text-[#2E6B34] dark:text-[#7FE08A]">
+                        {formMetrics.margin.toFixed(1)}%
+                      </strong>
+                    </span>
+                    <span>
+                      <span className="text-[#706B63] dark:text-[#A8A095]">Blends: </span>
+                      <strong>{Math.max(1, formMetrics.blends.length)}</strong>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCreateForm(false);
+                        setEditingDraftId(null);
+                      }}
+                      className="flex-1 sm:flex-none min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl sm:rounded-lg border border-[#DDD5C7] dark:border-[#383229] text-xs font-semibold cursor-pointer"
+                    >
+                      {localize('Cancelar', 'Cancel', 'Cancelar')}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={creating}
+                      className="flex-1 sm:flex-none min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl sm:rounded-lg bg-[#8B2635] hover:bg-[#701D2A] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>
+                        {creating
+                          ? localize('Salvando...', 'Saving...', 'Guardando...')
+                          : editingDraftId
+                            ? localize('Salvar & Reenviar', 'Save & Resubmit', 'Guardar y Reenviar')
+                            : localize('Criar Proposta', 'Create Proposal', 'Crear Propuesta')}
+                      </span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-            </form>
+              </form>
+            </div>
           )}
 
           {/* Error state */}
@@ -1554,19 +1847,28 @@ export default function PropostasB2BHub({
                   prop.status === 'pendente' ||
                   prop.status === 'ajustes_solicitados' ||
                   prop.status === 'recusada';
+                const linkedShare = sharedMap[prop.id];
+                const buyerPendingSync = hasNewBuyerDecision(prop, linkedShare);
+                const shareUrl = linkedShare ? buildPropostaShareUrl(linkedShare.id) : '';
                 const waText = encodeURIComponent(
                   `Olá Talchá! Sobre a proposta *${prop.codigo}* (${prop.estabelecimento}) — Status: *${meta.label}*${
                     prop.numeroPedidoCompra ? ` · PO: ${prop.numeroPedidoCompra}` : ''
                   }${
                     prop.aprovadoPorNome ? ` · Responsável: ${prop.aprovadoPorNome}` : ''
-                  }. Receita estimada: ${formatBrl(prop.valorMensalEstimado)}/mês.`
+                  }. Receita estimada: ${formatBrl(prop.valorMensalEstimado)}/mês.${
+                    shareUrl && linkedShare?.ativo ? `\n\nLink para aprovação online:\n${shareUrl}` : ''
+                  }`
                 );
 
                 return (
                   <article
                     key={prop.id}
                     id={`proposta-card-${prop.id}`}
-                    className="rounded-2xl bg-white dark:bg-[#191612] border border-[#E5DACB] dark:border-[#332D26] overflow-hidden shadow-2xs transition-colors"
+                    className={`rounded-2xl bg-white dark:bg-[#191612] border overflow-hidden shadow-2xs transition-colors ${
+                      buyerPendingSync
+                        ? 'border-[#C68A36] ring-1 ring-[#C68A36]/30'
+                        : 'border-[#E5DACB] dark:border-[#332D26]'
+                    }`}
                   >
                     {/* Header Row */}
                     <button
@@ -1586,13 +1888,24 @@ export default function PropostasB2BHub({
                             <span className={`w-1.5 h-1.5 rounded-full ${meta.dot}`} />
                             {meta.label}
                           </span>
+                          {linkedShare?.ativo && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#FAF5EB] dark:bg-[#261E14] border border-[#C68A36]/50 text-[#8A5A19] dark:text-[#F3D78E] inline-flex items-center gap-1">
+                              <Link2 className="w-2.5 h-2.5" />
+                              {localize('Link ativo', 'Link active', 'Enlace activo')}
+                            </span>
+                          )}
+                          {buyerPendingSync && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#C68A36] text-white">
+                              {localize('Nova resposta do cliente!', 'Buyer responded!', '¡Respuesta recibida!')}
+                            </span>
+                          )}
                           {prop.numeroPedidoCompra && (
                             <span className="text-[10.5px] font-mono font-semibold text-[#554E44] dark:text-[#C2B8AA]">
                               PO: {prop.numeroPedidoCompra}
                             </span>
                           )}
                         </div>
-                        <h3 className="font-serif-editorial text-lg sm:text-xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] truncate">
+                        <h3 className="font-serif-editorial text-lg sm:text-xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] leading-snug line-clamp-2 sm:truncate">
                           {prop.titulo}
                         </h3>
                         <p className="text-xs text-[#666056] dark:text-[#A8A095] flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -1691,6 +2004,129 @@ export default function PropostasB2BHub({
                           )}
                         </div>
 
+                        {/* Shareable Client Approval Link Panel */}
+                        <div className="p-3.5 sm:p-4 rounded-xl bg-[#FAF5EB] dark:bg-[#231D15] border border-[#DFC484] dark:border-[#4B3B24] space-y-2.5 text-xs">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="space-y-0.5">
+                              <span className="font-bold text-[#8B2635] dark:text-[#F3D78E] inline-flex items-center gap-1.5">
+                                <Share2 className="w-3.5 h-3.5" />
+                                {localize(
+                                  'Link de Aprovação do Cliente (URL Exclusiva)',
+                                  'Shareable Buyer Approval Link',
+                                  'Enlace de Aprobación del Cliente'
+                                )}
+                              </span>
+                              <p className="text-[11px] text-[#5C564D] dark:text-[#B8AFA2]">
+                                {linkedShare?.ativo
+                                  ? localize(
+                                      'Ativo — o proprietário ou gerente de compras pode aprovar e informar o PO sem fazer login.',
+                                      'Active — the owner or purchasing manager can approve and submit a PO without signing in.',
+                                      'Activo — el comprador puede aprobar e informar el PO sin iniciar sesión.'
+                                    )
+                                  : linkedShare && !linkedShare.ativo
+                                    ? localize(
+                                        'Link anterior revogado. Reative para permitir nova aprovação externa.',
+                                        'Previous link revoked. Reactivate to allow external approval.',
+                                        'Enlace anterior revocado. Reactívalo para permitir aprobación externa.'
+                                      )
+                                    : localize(
+                                        'Gere uma URL somente leitura com formulário de aprovação e PO para enviar por WhatsApp ou e-mail.',
+                                        'Generate a read-only URL with PO approval form to send via WhatsApp or email.',
+                                        'Genera una URL de solo lectura con formulario de aprobación y PO.'
+                                      )}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <button
+                                id={`btn-share-proposta-${prop.id}`}
+                                type="button"
+                                disabled={sharingId === prop.id}
+                                onClick={() => handlePublishShareLink(prop)}
+                                className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-lg bg-[#8B2635] hover:bg-[#701D2A] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              >
+                                <Link2 className="w-3.5 h-3.5" />
+                                <span>
+                                  {sharingId === prop.id
+                                    ? localize('Publicando...', 'Publishing...', 'Publicando...')
+                                    : linkedShare?.ativo
+                                      ? localize('Atualizar Link', 'Sync Link', 'Actualizar Enlace')
+                                      : localize('Gerar Link', 'Generate Link', 'Generar Enlace')}
+                                </span>
+                              </button>
+                              {linkedShare?.ativo && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyExistingShareLink(prop, linkedShare.id)}
+                                    className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-lg border border-[#C68A36] bg-white dark:bg-[#191612] text-[#8B2635] dark:text-[#F3D78E] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                  >
+                                    {copiedLinkId === prop.id ? (
+                                      <Check className="w-3.5 h-3.5 text-[#2E6B34]" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{copiedLinkId === prop.id ? localize('Copiado!', 'Copied!', '¡Copiado!') : localize('Copiar', 'Copy', 'Copiar')}</span>
+                                  </button>
+                                  <a
+                                    href={shareUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="min-h-[40px] sm:min-h-[34px] px-2.5 py-1.5 rounded-lg border border-[#DDD5C7] dark:border-[#383229] bg-white dark:bg-[#191612] text-[#554E44] dark:text-[#C2B8AA] text-xs font-semibold inline-flex items-center gap-1"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                    <span>{localize('Abrir', 'Open', 'Abrir')}</span>
+                                  </a>
+                                  <button
+                                    type="button"
+                                    disabled={sharingId === prop.id}
+                                    onClick={() => handleRevokeShareLink(prop, linkedShare)}
+                                    className="min-h-[40px] sm:min-h-[34px] px-2.5 py-1.5 rounded-lg border border-[#E4BCC2] bg-white dark:bg-[#191612] text-[#7D2230] dark:text-[#EE94A0] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <ShieldOff className="w-3.5 h-3.5" />
+                                    <span>{localize('Revogar', 'Revoke', 'Revocar')}</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {linkedShare?.ativo && (
+                            <div className="px-3 py-1.5 rounded-lg bg-white/80 dark:bg-[#12100E] border border-[#E5DACB] dark:border-[#332D26] font-mono text-[11px] text-[#554E44] dark:text-[#C2B8AA] truncate">
+                              {shareUrl}
+                            </div>
+                          )}
+
+                          {buyerPendingSync && linkedShare && (
+                            <div className="p-3 rounded-lg bg-[#EAF3EA] dark:bg-[#1A2D1C] border border-[#BCD4BF] dark:border-[#2C492E] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[#235428] dark:text-[#7FE08A]">
+                              <div className="space-y-0.5">
+                                <div className="font-bold">
+                                  {localize('Nova decisão enviada pelo cliente via link!', 'New buyer decision submitted via link!', '¡Nueva decisión enviada vía enlace!')}
+                                </div>
+                                <div className="text-[11px]">
+                                  Status: <strong>{getStatusMeta(linkedShare.status).label}</strong>
+                                  {linkedShare.aprovadoPorNome ? ` · ${linkedShare.aprovadoPorNome}` : ''}
+                                  {linkedShare.numeroPedidoCompra ? ` · PO: ${linkedShare.numeroPedidoCompra}` : ''}
+                                </div>
+                              </div>
+                              <button
+                                id={`btn-sync-decisao-${prop.id}`}
+                                type="button"
+                                disabled={syncingId === prop.id}
+                                onClick={() => handleSyncBuyerDecision(prop, linkedShare)}
+                                className="min-h-[40px] sm:min-h-[34px] px-3.5 py-1.5 rounded-lg bg-[#2E6B34] hover:bg-[#245629] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                              >
+                                <RefreshCw className={`w-3.5 h-3.5 ${syncingId === prop.id ? 'animate-spin' : ''}`} />
+                                <span>
+                                  {syncingId === prop.id
+                                    ? localize('Sincronizando...', 'Syncing...', 'Sincronizando...')
+                                    : localize('Sincronizar Decisão', 'Sync Decision', 'Sincronizar')}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
                         {/* Recorded Decision Banner */}
                         {(prop.aprovadoPorNome || prop.decisaoNota) && (
                           <div
@@ -1777,13 +2213,13 @@ export default function PropostasB2BHub({
                               )}
                               className="w-full px-3 py-2 rounded-lg border border-[#DDD5C7] dark:border-[#383229] bg-[#FAF8F5] dark:bg-[#12100E] text-xs"
                             />
-                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 pt-0.5">
                               <button
                                 id={`btn-aprovar-proposta-${prop.id}`}
                                 type="button"
                                 disabled={busyId === prop.id}
                                 onClick={() => handleDecision(prop, 'aprovada')}
-                                className="px-4 py-2 rounded-xl bg-[#2E6B34] hover:bg-[#245629] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl bg-[#2E6B34] hover:bg-[#245629] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                                 <span>{localize('Aprovar Proposta', 'Approve Proposal', 'Aprobar Propuesta')}</span>
@@ -1792,7 +2228,7 @@ export default function PropostasB2BHub({
                                 type="button"
                                 disabled={busyId === prop.id}
                                 onClick={() => handleDecision(prop, 'ajustes_solicitados')}
-                                className="px-3.5 py-2 rounded-xl bg-[#FAF5E6] hover:bg-[#F3E8C8] border border-[#DFC484] text-[#7A5114] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                className="min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl bg-[#FAF5E6] hover:bg-[#F3E8C8] border border-[#DFC484] text-[#7A5114] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                               >
                                 <Clock className="w-3.5 h-3.5" />
                                 <span>{localize('Solicitar Ajustes', 'Request Revision', 'Solicitar Ajustes')}</span>
@@ -1801,7 +2237,7 @@ export default function PropostasB2BHub({
                                 type="button"
                                 disabled={busyId === prop.id}
                                 onClick={() => handleDecision(prop, 'recusada')}
-                                className="px-3.5 py-2 rounded-xl bg-white dark:bg-[#12100E] hover:bg-[#F8EAEB] border border-[#E4BCC2] text-[#7D2230] dark:text-[#EE94A0] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                className="min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#12100E] hover:bg-[#F8EAEB] border border-[#E4BCC2] text-[#7D2230] dark:text-[#EE94A0] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                               >
                                 <XCircle className="w-3.5 h-3.5" />
                                 <span>{localize('Recusar', 'Decline', 'Rechazar')}</span>
@@ -1811,7 +2247,7 @@ export default function PropostasB2BHub({
                                   type="button"
                                   disabled={busyId === prop.id}
                                   onClick={() => handleDecision(prop, 'em_analise')}
-                                  className="px-3 py-2 rounded-xl border border-[#C68A36] text-[#8A5A19] dark:text-[#F0C975] text-xs font-semibold cursor-pointer"
+                                  className="min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-xl border border-[#C68A36] text-[#8A5A19] dark:text-[#F0C975] text-xs font-semibold cursor-pointer"
                                 >
                                   {localize('Marcar Em Análise', 'Mark In Review', 'En Revisión')}
                                 </button>
@@ -1821,13 +2257,13 @@ export default function PropostasB2BHub({
                         )}
 
                         {/* Action Bar */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5DACB] dark:border-[#332D26]">
-                          <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 pt-2 border-t border-[#E5DACB] dark:border-[#332D26]">
+                          <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2">
                             <a
                               href={`https://wa.me/${commercialContact.cleanPhone}?text=${waText}`}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="px-3 py-1.5 rounded-lg bg-[#EAF3EA] dark:bg-[#1A2D1C] border border-[#BCD4BF] dark:border-[#2C492E] text-[#235428] dark:text-[#7FE08A] text-xs font-semibold inline-flex items-center gap-1.5"
+                              className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 rounded-lg bg-[#EAF3EA] dark:bg-[#1A2D1C] border border-[#BCD4BF] dark:border-[#2C492E] text-[#235428] dark:text-[#7FE08A] text-xs font-semibold inline-flex items-center justify-center gap-1.5"
                             >
                               <MessageCircle className="w-3.5 h-3.5" />
                               <span>WhatsApp B2B</span>
@@ -1836,7 +2272,7 @@ export default function PropostasB2BHub({
                               type="button"
                               disabled={exportingPdfId === prop.id}
                               onClick={() => handleExportPdf(prop)}
-                              className="px-3 py-1.5 rounded-lg border border-[#DDD5C7] dark:border-[#383229] bg-white dark:bg-[#191612] text-xs font-semibold text-[#1E1B18] dark:text-[#FAF8F5] hover:border-[#8B2635] inline-flex items-center gap-1.5 cursor-pointer"
+                              className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 rounded-lg border border-[#DDD5C7] dark:border-[#383229] bg-white dark:bg-[#191612] text-xs font-semibold text-[#1E1B18] dark:text-[#FAF8F5] hover:border-[#8B2635] inline-flex items-center justify-center gap-1.5 cursor-pointer"
                             >
                               <Download className="w-3.5 h-3.5 text-[#8B2635] dark:text-[#E88E9B]" />
                               <span>
@@ -1848,7 +2284,7 @@ export default function PropostasB2BHub({
                             <button
                               type="button"
                               onClick={() => handleCopySummary(prop)}
-                              className="px-3 py-1.5 rounded-lg border border-[#DDD5C7] dark:border-[#383229] bg-white dark:bg-[#191612] text-xs font-semibold text-[#554E44] dark:text-[#C2B8AA] inline-flex items-center gap-1.5 cursor-pointer"
+                              className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 rounded-lg border border-[#DDD5C7] dark:border-[#383229] bg-white dark:bg-[#191612] text-xs font-semibold text-[#554E44] dark:text-[#C2B8AA] inline-flex items-center justify-center gap-1.5 cursor-pointer"
                             >
                               {copiedId === prop.id ? (
                                 <Check className="w-3.5 h-3.5 text-[#2E6B34]" />

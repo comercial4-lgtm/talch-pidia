@@ -52,15 +52,105 @@ import {
   YAxis,
 } from 'recharts';
 import CartaPdfPreviewModal from './CartaPdfPreviewModal';
-import GraficoEconomiaAnualDashboard from './components/GraficoEconomiaAnualDashboard';
-import TendenciaVendasEstabelecimentosChart from './components/TendenciaVendasEstabelecimentosChart';
-import ProjecaoLucroCustoOperacionalChart from './components/ProjecaoLucroCustoOperacionalChart';
-import ProporcaoChasLucrativosChart from './components/ProporcaoChasLucrativosChart';
-import FcmPushAlertsCard from './components/FcmPushAlertsCard';
-import SeasonalPushSchedulerCard from './components/SeasonalPushSchedulerCard';
-import CalendarioSazonalBlendsDashboard from './components/CalendarioSazonalBlendsDashboard';
-import HistoricoPedidosDashboard from './components/HistoricoPedidosDashboard';
 import GlobalDashboardSearchBar from './components/GlobalDashboardSearchBar';
+
+function makeDashLazyComp<P = any>(
+  slug: string,
+  globalName: string,
+  exportKey: string,
+  minHeight = 200,
+  deps?: Array<[string, string]>
+): React.FC<P> {
+  return function DashLazyHost(props: P) {
+    const [Comp, setComp] = useState<React.FC<P> | null>(() => {
+      const m = (globalThis as any)[globalName];
+      return m && m[exportKey] ? m[exportKey] : null;
+    });
+    useEffect(() => {
+      if (Comp) return;
+      let active = true;
+      const loader = (globalThis as any).__TALCHA_LOAD_CHUNK__;
+      if (typeof loader !== 'function') return;
+      loader(slug, globalName, deps)
+        .then((m: any) => {
+          if (!active) return;
+          const resolved = m && m[exportKey] ? m[exportKey] : null;
+          if (resolved) setComp(() => resolved);
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+      };
+    }, [Comp]);
+    if (Comp) return <Comp {...(props as any)} />;
+    return (
+      <div
+        className="w-full rounded-2xl bg-[#F4EFE7]/60 dark:bg-[#1E1A16]/60 animate-pulse border border-[#E5DACB]/60 dark:border-[#332D26]/60"
+        style={{ minHeight: `${minHeight}px` }}
+      />
+    );
+  };
+}
+
+const DASH_DEP_RECHARTS: [string, string] = ['vendor-recharts', '__TALCHA_VENDOR_RECHARTS__'];
+const DASH_DEP_FIREBASE: [string, string] = ['vendor-firebase', '__TALCHA_VENDOR_FIREBASE__'];
+
+const GraficoEconomiaAnualDashboard = makeDashLazyComp<any>(
+  'dashboard-analytics',
+  '__TalchaDashboardAnalyticsMod',
+  'GraficoEconomiaAnualDashboard',
+  260,
+  [DASH_DEP_RECHARTS, DASH_DEP_FIREBASE]
+);
+const TendenciaVendasEstabelecimentosChart = makeDashLazyComp<any>(
+  'dashboard-analytics',
+  '__TalchaDashboardAnalyticsMod',
+  'TendenciaVendasEstabelecimentosChart',
+  260,
+  [DASH_DEP_RECHARTS, DASH_DEP_FIREBASE]
+);
+const ProjecaoLucroCustoOperacionalChart = makeDashLazyComp<any>(
+  'dashboard-analytics',
+  '__TalchaDashboardAnalyticsMod',
+  'ProjecaoLucroCustoOperacionalChart',
+  260,
+  [DASH_DEP_RECHARTS, DASH_DEP_FIREBASE]
+);
+const ProporcaoChasLucrativosChart = makeDashLazyComp<any>(
+  'dashboard-analytics',
+  '__TalchaDashboardAnalyticsMod',
+  'ProporcaoChasLucrativosChart',
+  260,
+  [DASH_DEP_RECHARTS, DASH_DEP_FIREBASE]
+);
+const FcmPushAlertsCard = makeDashLazyComp<any>(
+  'dashboard-calendar',
+  '__TalchaDashboardCalendarMod',
+  'FcmPushAlertsCard',
+  140,
+  [DASH_DEP_RECHARTS, DASH_DEP_FIREBASE]
+);
+const SeasonalPushSchedulerCard = makeDashLazyComp<any>(
+  'dashboard-calendar',
+  '__TalchaDashboardCalendarMod',
+  'SeasonalPushSchedulerCard',
+  180,
+  [DASH_DEP_RECHARTS, DASH_DEP_FIREBASE]
+);
+const CalendarioSazonalBlendsDashboard = makeDashLazyComp<any>(
+  'dashboard-calendar',
+  '__TalchaDashboardCalendarMod',
+  'CalendarioSazonalBlendsDashboard',
+  220,
+  [DASH_DEP_RECHARTS, DASH_DEP_FIREBASE]
+);
+const HistoricoPedidosDashboard = makeDashLazyComp<any>(
+  'dashboard-orders',
+  '__TalchaDashboardOrdersMod',
+  'HistoricoPedidosDashboard',
+  220,
+  [DASH_DEP_FIREBASE]
+);
 import { downloadCertificadoExcelenciaPdf } from './utils/certificadoExcelenciaPdf';
 import { downloadRelatorioFinanceiroEstabelecimentoPdf } from './utils/relatorioFinanceiroPdf';
 import {
@@ -516,6 +606,136 @@ function DashboardEstabelecimentoInner({
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
   const [matchedOrdersCount, setMatchedOrdersCount] = useState<number>(0);
   const [totalOrdersCount, setTotalOrdersCount] = useState<number>(0);
+  const [propostasB2BKpis, setPropostasB2BKpis] = useState<{
+    total: number;
+    pendingCount: number;
+    approvedCount: number;
+    revisionsCount: number;
+    openMonthly: number;
+    approvedMonthly: number;
+  }>({
+    total: 0,
+    pendingCount: 0,
+    approvedCount: 0,
+    revisionsCount: 0,
+    openMonthly: 0,
+    approvedMonthly: 0,
+  });
+
+  useEffect(() => {
+    const onSummary = (ev: Event) => {
+      const d = (ev as CustomEvent)?.detail;
+      if (!d || typeof d !== 'object') return;
+      setPropostasB2BKpis((prev) => ({
+        total: Number(d.total ?? prev.total),
+        pendingCount: Number(d.pendingCount ?? prev.pendingCount),
+        approvedCount: Number(d.approvedCount ?? prev.approvedCount),
+        revisionsCount: Number(d.revisionsCount ?? prev.revisionsCount),
+        openMonthly: Number(d.openMonthly ?? prev.openMonthly),
+        approvedMonthly: Number(d.approvedMonthly ?? prev.approvedMonthly),
+      }));
+    };
+    window.addEventListener('talcha_propostas_summary', onSummary);
+    return () => window.removeEventListener('talcha_propostas_summary', onSummary);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const fbUid = firebaseUser?.uid || user?.uid;
+    const isVerified = Boolean(firebaseUser?.emailVerified);
+    const fbCfg = bridge?.firebase?.config;
+    const fbAuthUser = bridge?.firebase?.auth?.currentUser;
+    if (!fbUid || !isVerified || !fbCfg?.projectId || !fbAuthUser) return;
+
+    (async () => {
+      try {
+        const idToken = await fbAuthUser.getIdToken();
+        const dbId = fbCfg.firestoreDatabaseId || '(default)';
+        const isAdminUser =
+          user?.role === 'admin' ||
+          String(fbAuthUser.email || '').toLowerCase() === 'comercial4@talcha.com.br';
+        const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          fbCfg.projectId
+        )}/databases/${encodeURIComponent(dbId)}/documents:runQuery`;
+        const structuredQuery: Record<string, any> = {
+          from: [{ collectionId: 'propostas_b2b' }],
+          limit: 50,
+        };
+        if (!isAdminUser) {
+          structuredQuery.where = {
+            compositeFilter: {
+              op: 'AND',
+              filters: [
+                {
+                  fieldFilter: {
+                    field: { fieldPath: 'ownerId' },
+                    op: 'EQUAL',
+                    value: { stringValue: fbUid },
+                  },
+                },
+                {
+                  fieldFilter: {
+                    field: { fieldPath: 'uid' },
+                    op: 'EQUAL',
+                    value: { stringValue: fbUid },
+                  },
+                },
+              ],
+            },
+          };
+        }
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ structuredQuery }),
+        });
+        if (!res.ok || !active) return;
+        const json = await res.json();
+        if (!Array.isArray(json) || !active) return;
+        let total = 0;
+        let pendingCount = 0;
+        let approvedCount = 0;
+        let revisionsCount = 0;
+        let openMonthly = 0;
+        let approvedMonthly = 0;
+        for (const entry of json) {
+          const f = entry?.document?.fields;
+          if (!f) continue;
+          const status = String(f.status?.stringValue || 'pendente');
+          const val = Number(
+            f.valorMensalEstimado?.doubleValue ?? f.valorMensalEstimado?.integerValue ?? 0
+          );
+          total += 1;
+          if (status === 'aprovada') {
+            approvedCount += 1;
+            approvedMonthly += val;
+          } else if (status !== 'recusada') {
+            pendingCount += 1;
+            openMonthly += val;
+            if (status === 'ajustes_solicitados') revisionsCount += 1;
+          }
+        }
+        if (active) {
+          setPropostasB2BKpis({
+            total,
+            pendingCount,
+            approvedCount,
+            revisionsCount,
+            openMonthly,
+            approvedMonthly,
+          });
+        }
+      } catch {
+        // non-blocking KPI preview
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [firebaseUser?.uid, firebaseUser?.emailVerified, user?.uid, user?.role]);
 
   // Filters
   const [cartaSearch, setCartaSearch] = useState('');
@@ -2977,7 +3197,7 @@ function DashboardEstabelecimentoInner({
           onMatchedCountChange={handleOrdersCountChange}
           onClearExternalSearch={() => handleGlobalSearchChange('')}
           onStatusFeedback={showFeedback}
-          onOpenLeadModal={(interestType, recommendedTeaName) =>
+          onOpenLeadModal={(interestType: string, recommendedTeaName?: string) =>
             onOpenLeadModal((interestType as LeadInterestType) || 'proposta', recommendedTeaName)
           }
         />
@@ -3364,7 +3584,7 @@ function DashboardEstabelecimentoInner({
               onMatchedCountChange={handleOrdersCountChange}
               onClearExternalSearch={() => handleGlobalSearchChange('')}
               onStatusFeedback={showFeedback}
-              onOpenLeadModal={(interestType, recommendedTeaName) =>
+              onOpenLeadModal={(interestType: string, recommendedTeaName?: string) =>
                 onOpenLeadModal((interestType as LeadInterestType) || 'proposta', recommendedTeaName)
               }
             />
@@ -3385,6 +3605,90 @@ function DashboardEstabelecimentoInner({
             />
           </div>
         )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* KPI PIPELINE: PROPOSTAS & APROVAÇÕES B2B (/propostas_b2b)             */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'overview' && !globalSearchQuery.trim() && (
+        <section
+          aria-labelledby="heading-pipeline-propostas-b2b"
+          className="rounded-2xl bg-white dark:bg-[#1A1613] border border-[#E5DACB] dark:border-[#352C23] p-5 sm:p-6 space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#EDE3D5] dark:border-[#2E251D]">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-widest text-[#8B2635] dark:text-[#F3D78E] block">
+                {localize('Conversão Comercial B2B', 'B2B Sales Pipeline', 'Conversión Comercial B2B')}
+              </span>
+              <h3
+                id="heading-pipeline-propostas-b2b"
+                className="font-serif-editorial text-xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] mt-0.5"
+              >
+                {localize('Pipeline de Propostas & Aprovações', 'Proposals & Approvals Pipeline', 'Pipeline de Propuestas')}
+              </h3>
+            </div>
+            <button
+              id="btn-dashboard-open-propostas-b2b"
+              type="button"
+              onClick={() => {
+                try {
+                  window.dispatchEvent(new CustomEvent('talcha_open_tab', { detail: 'propostas_b2b' }));
+                } catch {}
+              }}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-[#8B2635] hover:bg-[#701D2A] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>{localize('Gerenciar Propostas B2B', 'Manage B2B Proposals', 'Gestionar Propuestas')}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs tabular-nums">
+            <div className="p-3.5 rounded-xl bg-[#FAF7F2] dark:bg-[#221C17] border border-[#E5DACB] dark:border-[#352C23]">
+              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#706B63] dark:text-[#A8A095] block">
+                {localize('Em Aberto', 'Open Pipeline', 'En Curso')}
+              </span>
+              <strong className="font-serif-editorial text-2xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] mt-0.5 block">
+                {propostasB2BKpis.pendingCount}
+              </strong>
+              <span className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
+                {formatBrlCurrency(propostasB2BKpis.openMonthly)}/{localize('mês', 'mo', 'mes')}
+              </span>
+            </div>
+            <div className="p-3.5 rounded-xl bg-[#F4FAF5] dark:bg-[#162518] border border-[#BCD4BF] dark:border-[#2C492E]">
+              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#235428] dark:text-[#7FE08A] block">
+                {localize('Aprovadas', 'Approved', 'Aprobadas')}
+              </span>
+              <strong className="font-serif-editorial text-2xl font-bold text-[#235428] dark:text-[#7FE08A] mt-0.5 block">
+                {propostasB2BKpis.approvedCount}
+              </strong>
+              <span className="text-[11px] text-[#2E6B34]/80 dark:text-[#7FE08A]/80">
+                {formatBrlCurrency(propostasB2BKpis.approvedMonthly)}/{localize('mês', 'mo', 'mes')}
+              </span>
+            </div>
+            <div className="p-3.5 rounded-xl bg-[#FAF7F2] dark:bg-[#221C17] border border-[#E5DACB] dark:border-[#352C23]">
+              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#9A3D17] dark:text-[#F3AA88] block">
+                {localize('Ajustes Pendentes', 'Revisions Needed', 'En Ajuste')}
+              </span>
+              <strong className="font-serif-editorial text-2xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] mt-0.5 block">
+                {propostasB2BKpis.revisionsCount}
+              </strong>
+              <span className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
+                {localize('Aguardando revisão', 'Awaiting update', 'Esperando revisión')}
+              </span>
+            </div>
+            <div className="p-3.5 rounded-xl bg-[#FAF7F2] dark:bg-[#221C17] border border-[#E5DACB] dark:border-[#352C23]">
+              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#706B63] dark:text-[#A8A095] block">
+                {localize('Total de Propostas', 'Total Proposals', 'Total')}
+              </span>
+              <strong className="font-serif-editorial text-2xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] mt-0.5 block">
+                {propostasB2BKpis.total}
+              </strong>
+              <span className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
+                {localize('Links compartilháveis', 'Shareable links', 'Enlaces compartibles')}
+              </span>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* RECHARTS: TENDÊNCIA DE RECEITA POTENCIAL MENSAL (HISTÓRICO cartas_cha) */}
@@ -3585,7 +3889,7 @@ function DashboardEstabelecimentoInner({
           language={language}
           onStatusFeedback={showFeedback}
           onOpenCarta={() => onOpenCarta()}
-          onOpenLeadModal={(interestType, note) =>
+          onOpenLeadModal={(interestType: string, note?: string) =>
             onOpenLeadModal((interestType as LeadInterestType) || 'proposta', note)
           }
         />
@@ -3619,7 +3923,7 @@ function DashboardEstabelecimentoInner({
           loading={loading}
           language={language}
           onStatusFeedback={showFeedback}
-          onOpenLeadModal={(interestType, note) =>
+          onOpenLeadModal={(interestType: string, note?: string) =>
             onOpenLeadModal((interestType as LeadInterestType) || 'proposta', note)
           }
         />
@@ -3639,7 +3943,7 @@ function DashboardEstabelecimentoInner({
           language={language}
           onStatusFeedback={showFeedback}
           onOpenCarta={() => onOpenCarta()}
-          onOpenLeadModal={(interestType, note) =>
+          onOpenLeadModal={(interestType: string, note?: string) =>
             onOpenLeadModal((interestType as LeadInterestType) || 'proposta', note)
           }
         />
@@ -3672,7 +3976,7 @@ function DashboardEstabelecimentoInner({
           language={language}
           onStatusFeedback={showFeedback}
           onOpenCarta={() => onOpenCarta()}
-          onJumpToReminderScheduler={(blendId, blendName) => {
+          onJumpToReminderScheduler={(blendId: string, blendName: string) => {
             window.dispatchEvent(
               new CustomEvent('talcha_prefill_seasonal_reminder', {
                 detail: { blendId, blendName },
@@ -3719,7 +4023,7 @@ function DashboardEstabelecimentoInner({
           onMatchedCountChange={handleOrdersCountChange}
           onClearExternalSearch={() => handleGlobalSearchChange('')}
           onStatusFeedback={showFeedback}
-          onOpenLeadModal={(interestType, recommendedTeaName) =>
+          onOpenLeadModal={(interestType: string, recommendedTeaName?: string) =>
             onOpenLeadModal((interestType as LeadInterestType) || 'proposta', recommendedTeaName)
           }
         />

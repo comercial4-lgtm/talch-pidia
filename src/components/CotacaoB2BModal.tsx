@@ -1740,6 +1740,45 @@ export default function CotacaoB2BModal({
                 <span>Enviar Cotação no WhatsApp · {TALCHA_WHATSAPP_DISPLAY}</span>
               </a>
 
+              <button
+                id="btn-cotacao-criar-proposta"
+                type="button"
+                onClick={() => {
+                  const blendNames = cartItems
+                    .map((it) => `${it.name} (${it.qty}x ${it.variantLabel})`)
+                    .slice(0, 20);
+                  const summaryLines = [
+                    cartItems.length > 0
+                      ? `Cotação B2B: ${cartItems.length} linha(s), subtotal estimado ${formatBrl(pricedItemsSubtotal)}`
+                      : '',
+                    wholesaleSummary.totalSavings > 0
+                      ? `Economia atacado: ${formatBrl(wholesaleSummary.totalSavings)} (${wholesaleSummary.effectiveDiscountPct.toFixed(1)}% off)`
+                      : '',
+                    client.city ? `Cidade: ${client.city}` : '',
+                    client.name ? `Contato: ${client.name}` : '',
+                    client.notes ? client.notes : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+                  const draft = {
+                    titulo: client.company
+                      ? `Proposta · ${client.company}`
+                      : 'Proposta Comercial · Cotação B2B',
+                    estabelecimento: client.company || '',
+                    segmento: 'Restaurante',
+                    blends: blendNames,
+                    investimentoInicial: Math.round(pricedItemsSubtotal || 0),
+                    observacoes: summaryLines.slice(0, 500),
+                  };
+                  onClose?.();
+                  (globalThis as any).__TALCHA_OPEN_NEW_PROPOSTA__?.(draft);
+                }}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#173322] hover:bg-[#1E442D] text-[#FAF7F2] text-xs sm:text-sm font-bold shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <FileText className="w-4 h-4 text-[#F3D78E] shrink-0" />
+                <span>Criar Proposta B2B com esta Cotação</span>
+              </button>
+
               <div className="flex items-center gap-2">
                 <button
                   type="button"

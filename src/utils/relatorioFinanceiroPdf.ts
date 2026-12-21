@@ -1331,7 +1331,13 @@ export async function downloadRelatorioFinanceiroEstabelecimentoPdf(
   });
   const reportCode = buildReportCode(`${venueName}|${issuedDate}|${horizonMonths}`);
 
-  const doc = new jsPDF({
+  const loadJsPdf = (globalThis as any).__TALCHA_LOAD_JSPDF__;
+  const PdfCtor =
+    (typeof loadJsPdf === 'function' ? await loadJsPdf() : null) ||
+    (globalThis as any).__TALCHA_JSPDF__ ||
+    jsPDF;
+
+  const doc = new PdfCtor({
     orientation: 'portrait',
     unit: 'mm',
     format: 'a4',

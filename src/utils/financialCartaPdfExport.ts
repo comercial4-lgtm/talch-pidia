@@ -873,7 +873,12 @@ export async function exportFinancialSummaryAndCartaPdf(
   const copy = getCopy(lang);
   const isCleanPrint = opts.theme === 'clean_print';
 
-  const PdfCtor = opts.jsPDFCtor || jsPDF;
+  const loadJsPdf = (globalThis as any).__TALCHA_LOAD_JSPDF__;
+  const PdfCtor =
+    opts.jsPDFCtor ||
+    (globalThis as any).__TALCHA_JSPDF__ ||
+    (typeof loadJsPdf === 'function' ? await loadJsPdf() : null) ||
+    jsPDF;
   const doc = new PdfCtor({
     orientation: 'portrait',
     unit: 'mm',

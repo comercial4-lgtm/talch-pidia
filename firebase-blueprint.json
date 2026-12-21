@@ -1306,6 +1306,183 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SharedPropostaB2B": {
+      "title": "SharedPropostaB2B",
+      "description": "Unguessable capability-URL B2B commercial proposal snapshot with external buyer PO approval/revision/decline support stored at /shared_propostas/{shareId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unguessable share token ID (8 to 128 chars).",
+          "minLength": 8,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "Seller/owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Seller/owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "sourcePropostaId": {
+          "type": "string",
+          "description": "Parent /propostas_b2b/{propostaId} ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "codigo": {
+          "type": "string",
+          "description": "Human-readable proposal code (e.g., PROP-2026-4812).",
+          "minLength": 3,
+          "maxLength": 40
+        },
+        "titulo": {
+          "type": "string",
+          "description": "Commercial proposal title.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "estabelecimento": {
+          "type": "string",
+          "description": "Partner venue or restaurant group name.",
+          "minLength": 1,
+          "maxLength": 150
+        },
+        "segmento": {
+          "type": "string",
+          "description": "Hospitality segment.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "formatoServico": {
+          "type": "string",
+          "description": "Tableside service format.",
+          "maxLength": 160
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pendente", "em_analise", "ajustes_solicitados", "aprovada", "recusada"],
+          "description": "Current approval workflow status."
+        },
+        "ativo": {
+          "type": "boolean",
+          "description": "Whether the shareable approval link is currently active and accepting buyer decisions."
+        },
+        "valorMensalEstimado": {
+          "type": "number",
+          "description": "Projected monthly tea revenue in BRL (0 to 500000)."
+        },
+        "margemBrutaPct": {
+          "type": "number",
+          "description": "Estimated gross margin percentage (0 to 100)."
+        },
+        "investimentoInicial": {
+          "type": "number",
+          "description": "Optional initial starter kit / leaf order estimate in BRL (0 to 500000)."
+        },
+        "xicarasDia": {
+          "type": "number",
+          "description": "Estimated daily cup volume (1 to 5000)."
+        },
+        "precoVendaXicara": {
+          "type": "number",
+          "description": "Target menu price per cup in BRL (1 to 500)."
+        },
+        "condicaoPagamento": {
+          "type": "string",
+          "description": "Commercial payment terms.",
+          "maxLength": 80
+        },
+        "prazoEntregaDias": {
+          "type": "number",
+          "description": "Estimated lead time in business days (1 to 120)."
+        },
+        "validadeAte": {
+          "type": "string",
+          "description": "Proposal validity date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "itensCount": {
+          "type": "number",
+          "description": "Count of selected tea blends (1 to 20)."
+        },
+        "blends": {
+          "type": "array",
+          "description": "Selected blend names or IDs (1 to 20 items)."
+        },
+        "observacoesComerciais": {
+          "type": "string",
+          "description": "Commercial scope notes and assumptions.",
+          "maxLength": 800
+        },
+        "aprovadoPorNome": {
+          "type": "string",
+          "description": "Name of approving owner or purchasing manager.",
+          "maxLength": 120
+        },
+        "aprovadoPorCargo": {
+          "type": "string",
+          "description": "Role of the decision maker.",
+          "maxLength": 80
+        },
+        "numeroPedidoCompra": {
+          "type": "string",
+          "description": "Optional internal purchase order (PO) or reference number.",
+          "maxLength": 60
+        },
+        "decisaoNota": {
+          "type": "string",
+          "description": "Approval confirmation, adjustment request, or decline reason.",
+          "maxLength": 500
+        },
+        "decisaoEm": {
+          "type": "string",
+          "description": "ISO timestamp of the latest formal approval decision.",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "ownerId",
+        "sourcePropostaId",
+        "codigo",
+        "titulo",
+        "estabelecimento",
+        "segmento",
+        "status",
+        "ativo",
+        "valorMensalEstimado",
+        "margemBrutaPct",
+        "xicarasDia",
+        "precoVendaXicara",
+        "itensCount",
+        "blends",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1364,6 +1541,10 @@
     "/propostas_b2b/{propostaId}": {
       "schema": { "$ref": "#/entities/PropostaB2B" },
       "description": "Interactive B2B commercial proposals with owner/purchasing manager approval, revision requests, PO tracking, and status timeline."
+    },
+    "/shared_propostas/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedPropostaB2B" },
+      "description": "Unguessable capability-URL proposal snapshots allowing external restaurant owners or purchasing managers to review terms and submit PO approval, revision requests, or declines."
     }
   }
 }

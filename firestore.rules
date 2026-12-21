@@ -585,6 +585,79 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSharedPropostaB2B(data, shareId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'ownerId', 'sourcePropostaId', 'codigo', 'titulo',
+          'estabelecimento', 'segmento', 'status', 'ativo',
+          'valorMensalEstimado', 'margemBrutaPct', 'xicarasDia',
+          'precoVendaXicara', 'itensCount', 'blends', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'ownerId', 'sourcePropostaId', 'codigo', 'titulo',
+          'estabelecimento', 'segmento', 'formatoServico', 'status', 'ativo',
+          'valorMensalEstimado', 'margemBrutaPct', 'investimentoInicial',
+          'xicarasDia', 'precoVendaXicara', 'condicaoPagamento',
+          'prazoEntregaDias', 'validadeAte', 'itensCount', 'blends',
+          'observacoesComerciais', 'aprovadoPorNome', 'aprovadoPorCargo',
+          'numeroPedidoCompra', 'decisaoNota', 'decisaoEm',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidShareId(data.id)
+        && data.id == shareId
+        && isValidId(data.uid)
+        && isValidId(data.ownerId)
+        && data.uid == data.ownerId
+        && isValidId(data.sourcePropostaId)
+        && data.codigo is string
+        && data.codigo.size() >= 3
+        && data.codigo.size() <= 40
+        && data.titulo is string
+        && data.titulo.size() >= 1
+        && data.titulo.size() <= 140
+        && data.estabelecimento is string
+        && data.estabelecimento.size() >= 1
+        && data.estabelecimento.size() <= 150
+        && data.segmento is string
+        && data.segmento.size() >= 1
+        && data.segmento.size() <= 80
+        && (!data.keys().hasAny(['formatoServico']) || (data.formatoServico is string && data.formatoServico.size() <= 160))
+        && data.status in ['pendente', 'em_analise', 'ajustes_solicitados', 'aprovada', 'recusada']
+        && data.ativo is bool
+        && (data.valorMensalEstimado is int || data.valorMensalEstimado is float)
+        && data.valorMensalEstimado >= 0
+        && data.valorMensalEstimado <= 500000
+        && (data.margemBrutaPct is int || data.margemBrutaPct is float)
+        && data.margemBrutaPct >= 0
+        && data.margemBrutaPct <= 100
+        && (!data.keys().hasAny(['investimentoInicial']) || ((data.investimentoInicial is int || data.investimentoInicial is float) && data.investimentoInicial >= 0 && data.investimentoInicial <= 500000))
+        && (data.xicarasDia is int || data.xicarasDia is float)
+        && data.xicarasDia >= 1
+        && data.xicarasDia <= 5000
+        && (data.precoVendaXicara is int || data.precoVendaXicara is float)
+        && data.precoVendaXicara >= 1
+        && data.precoVendaXicara <= 500
+        && (!data.keys().hasAny(['condicaoPagamento']) || (data.condicaoPagamento is string && data.condicaoPagamento.size() <= 80))
+        && (!data.keys().hasAny(['prazoEntregaDias']) || ((data.prazoEntregaDias is int || data.prazoEntregaDias is float) && data.prazoEntregaDias >= 1 && data.prazoEntregaDias <= 120))
+        && (!data.keys().hasAny(['validadeAte']) || (data.validadeAte is string && data.validadeAte.size() == 10 && data.validadeAte.matches('^\\d{4}-\\d{2}-\\d{2}$')))
+        && (data.itensCount is int || data.itensCount is float)
+        && data.itensCount >= 1
+        && data.itensCount <= 20
+        && data.blends is list
+        && data.blends.size() >= 1
+        && data.blends.size() <= 20
+        && data.blends[0] is string
+        && data.blends[0].size() >= 1
+        && data.blends[0].size() <= 80
+        && (!data.keys().hasAny(['observacoesComerciais']) || (data.observacoesComerciais is string && data.observacoesComerciais.size() <= 800))
+        && (!data.keys().hasAny(['aprovadoPorNome']) || (data.aprovadoPorNome is string && data.aprovadoPorNome.size() <= 120))
+        && (!data.keys().hasAny(['aprovadoPorCargo']) || (data.aprovadoPorCargo is string && data.aprovadoPorCargo.size() <= 80))
+        && (!data.keys().hasAny(['numeroPedidoCompra']) || (data.numeroPedidoCompra is string && data.numeroPedidoCompra.size() <= 60))
+        && (!data.keys().hasAny(['decisaoNota']) || (data.decisaoNota is string && data.decisaoNota.size() <= 500))
+        && (!data.keys().hasAny(['decisaoEm']) || (data.decisaoEm is string && data.decisaoEm.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // Collection: /admins/{userId}
     // =========================================================================
@@ -1196,6 +1269,85 @@ service cloud.firestore {
           existing().ownerId == request.auth.uid
           && existing().status in ['pendente', 'ajustes_solicitados', 'recusada']
         )
+      );
+    }
+
+    // =========================================================================
+    // Collection: /shared_propostas/{shareId} (Capability-URL Buyer Approval)
+    // =========================================================================
+    match /shared_propostas/{shareId} {
+      // Single-document lookup by unguessable 8..128 char token; public list is denied.
+      allow get: if isValidShareId(shareId);
+
+      allow list: if isAdmin() || (
+        isVerifiedSignedIn()
+        && existing().ownerId == request.auth.uid
+        && existing().uid == request.auth.uid
+      );
+
+      allow create: if isVerifiedSignedIn()
+        && isValidShareId(shareId)
+        && isValidSharedPropostaB2B(incoming(), shareId)
+        && incoming().uid == request.auth.uid
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidShareId(shareId)
+        && isValidSharedPropostaB2B(incoming(), shareId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().sourcePropostaId == existing().sourcePropostaId
+        && incoming().codigo == existing().codigo
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isVerifiedSignedIn()
+            && existing().ownerId == request.auth.uid
+            && existing().uid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'titulo', 'estabelecimento', 'segmento', 'formatoServico',
+              'status', 'ativo', 'valorMensalEstimado', 'margemBrutaPct',
+              'investimentoInicial', 'xicarasDia', 'precoVendaXicara',
+              'condicaoPagamento', 'prazoEntregaDias', 'validadeAte',
+              'itensCount', 'blends', 'observacoesComerciais',
+              'aprovadoPorNome', 'aprovadoPorCargo', 'numeroPedidoCompra',
+              'decisaoNota', 'decisaoEm', 'updatedAt'
+            ])
+          )
+          || (
+            // Capability-URL buyer decision submission (no seller auth required).
+            // Strictly scoped to active, undecided proposals and decision fields only.
+            existing().ativo == true
+            && existing().status in ['pendente', 'em_analise', 'ajustes_solicitados']
+            && incoming().status in ['aprovada', 'ajustes_solicitados', 'recusada']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'aprovadoPorNome', 'aprovadoPorCargo',
+              'numeroPedidoCompra', 'decisaoNota', 'decisaoEm', 'updatedAt'
+            ])
+            && incoming().keys().hasAll(['aprovadoPorNome', 'decisaoEm'])
+            && incoming().aprovadoPorNome is string
+            && incoming().aprovadoPorNome.size() >= 2
+            && incoming().aprovadoPorNome.size() <= 120
+            && incoming().decisaoEm is string
+            && incoming().decisaoEm.size() >= 10
+            && incoming().decisaoEm.size() <= 40
+            && (
+              incoming().status == 'aprovada'
+              || (
+                incoming().keys().hasAny(['decisaoNota'])
+                && incoming().decisaoNota is string
+                && incoming().decisaoNota.size() >= 3
+              )
+            )
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() && isValidShareId(shareId) && (
+        isAdmin() || existing().ownerId == request.auth.uid
       );
     }
   }
