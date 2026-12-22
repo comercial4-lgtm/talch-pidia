@@ -6,6 +6,7 @@
 import React from 'react';
 import { Award, Coffee, ShieldCheck, ArrowRight } from 'lucide-react';
 import ComparadorCustosConsultoria from './components/ComparadorCustosConsultoria';
+import ComparativoFornecedoresB2B from './components/ComparativoFornecedoresB2B';
 import ConsultoriaFaqGemini from './components/ConsultoriaFaqGemini';
 
 export interface ConsultoriaSectionProps {
@@ -141,6 +142,12 @@ export default function ConsultoriaSection({
 
       {/* Visual Conventional vs Talchá Cost & Profitability Comparator */}
       <ComparadorCustosConsultoria
+        onOpenLeadModal={onOpenLeadModal}
+        onNavigateToCarta={onNavigateToCarta}
+      />
+
+      {/* B2B Supplier Competitive Comparison Matrix */}
+      <ComparativoFornecedoresB2B
         onOpenLeadModal={onOpenLeadModal}
         onNavigateToCarta={onNavigateToCarta}
       />

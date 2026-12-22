@@ -527,6 +527,7 @@ service cloud.firestore {
           'prazoEntregaDias', 'validadeAte', 'itensCount', 'blends',
           'observacoesComerciais', 'aprovadoPorNome', 'aprovadoPorCargo',
           'numeroPedidoCompra', 'decisaoNota', 'decisaoEm',
+          'orderId', 'orderNumber', 'orderCreatedAt',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -581,6 +582,9 @@ service cloud.firestore {
         && (!data.keys().hasAny(['numeroPedidoCompra']) || (data.numeroPedidoCompra is string && data.numeroPedidoCompra.size() <= 60))
         && (!data.keys().hasAny(['decisaoNota']) || (data.decisaoNota is string && data.decisaoNota.size() <= 500))
         && (!data.keys().hasAny(['decisaoEm']) || (data.decisaoEm is string && data.decisaoEm.size() <= 40))
+        && (!data.keys().hasAny(['orderId']) || isValidId(data.orderId))
+        && (!data.keys().hasAny(['orderNumber']) || (data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 40))
+        && (!data.keys().hasAny(['orderCreatedAt']) || (data.orderCreatedAt is string && data.orderCreatedAt.size() >= 10 && data.orderCreatedAt.size() <= 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -600,6 +604,7 @@ service cloud.firestore {
           'prazoEntregaDias', 'validadeAte', 'itensCount', 'blends',
           'observacoesComerciais', 'aprovadoPorNome', 'aprovadoPorCargo',
           'numeroPedidoCompra', 'decisaoNota', 'decisaoEm',
+          'visualizadaEm', 'visualizacoesCount',
           'createdAt', 'updatedAt'
         ])
         && isValidShareId(data.id)
@@ -654,6 +659,8 @@ service cloud.firestore {
         && (!data.keys().hasAny(['numeroPedidoCompra']) || (data.numeroPedidoCompra is string && data.numeroPedidoCompra.size() <= 60))
         && (!data.keys().hasAny(['decisaoNota']) || (data.decisaoNota is string && data.decisaoNota.size() <= 500))
         && (!data.keys().hasAny(['decisaoEm']) || (data.decisaoEm is string && data.decisaoEm.size() <= 40))
+        && (!data.keys().hasAny(['visualizadaEm']) || (data.visualizadaEm is string && data.visualizadaEm.size() >= 10 && data.visualizadaEm.size() <= 40))
+        && (!data.keys().hasAny(['visualizacoesCount']) || ((data.visualizacoesCount is int || data.visualizacoesCount is float) && data.visualizacoesCount >= 0 && data.visualizacoesCount <= 10000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1242,22 +1249,35 @@ service cloud.firestore {
           || (
             existing().ownerId == request.auth.uid
             && existing().uid == request.auth.uid
-            && existing().status in ['pendente', 'em_analise', 'ajustes_solicitados']
             && (
               (
-                incoming().status in ['aprovada', 'ajustes_solicitados', 'recusada']
-                && incoming().diff(existing()).affectedKeys().hasOnly([
-                  'status', 'aprovadoPorNome', 'aprovadoPorCargo',
-                  'numeroPedidoCompra', 'decisaoNota', 'decisaoEm', 'updatedAt'
-                ])
+                existing().status in ['pendente', 'em_analise', 'ajustes_solicitados']
+                && (
+                  (
+                    incoming().status in ['aprovada', 'ajustes_solicitados', 'recusada']
+                    && incoming().diff(existing()).affectedKeys().hasOnly([
+                      'status', 'aprovadoPorNome', 'aprovadoPorCargo',
+                      'numeroPedidoCompra', 'decisaoNota', 'decisaoEm',
+                      'orderId', 'orderNumber', 'orderCreatedAt', 'updatedAt'
+                    ])
+                  )
+                  || (
+                    (incoming().status == existing().status || (existing().status == 'ajustes_solicitados' && incoming().status == 'pendente'))
+                    && incoming().diff(existing()).affectedKeys().hasOnly([
+                      'status', 'titulo', 'estabelecimento', 'segmento', 'formatoServico',
+                      'valorMensalEstimado', 'margemBrutaPct', 'investimentoInicial',
+                      'xicarasDia', 'precoVendaXicara', 'condicaoPagamento', 'prazoEntregaDias',
+                      'validadeAte', 'itensCount', 'blends', 'observacoesComerciais', 'updatedAt'
+                    ])
+                  )
+                )
               )
               || (
-                (incoming().status == existing().status || (existing().status == 'ajustes_solicitados' && incoming().status == 'pendente'))
+                existing().status == 'aprovada'
+                && incoming().status == 'aprovada'
+                && !existing().keys().hasAny(['orderId'])
                 && incoming().diff(existing()).affectedKeys().hasOnly([
-                  'status', 'titulo', 'estabelecimento', 'segmento', 'formatoServico',
-                  'valorMensalEstimado', 'margemBrutaPct', 'investimentoInicial',
-                  'xicarasDia', 'precoVendaXicara', 'condicaoPagamento', 'prazoEntregaDias',
-                  'validadeAte', 'itensCount', 'blends', 'observacoesComerciais', 'updatedAt'
+                  'orderId', 'orderNumber', 'orderCreatedAt', 'updatedAt'
                 ])
               )
             )
@@ -1342,6 +1362,23 @@ service cloud.firestore {
                 && incoming().decisaoNota is string
                 && incoming().decisaoNota.size() >= 3
               )
+            )
+          )
+          || (
+            // Capability-URL buyer view tracking (no seller auth required).
+            // Strictly scoped to active links with monotonic +1 view counter.
+            existing().ativo == true
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'visualizadaEm', 'visualizacoesCount', 'updatedAt'
+            ])
+            && incoming().keys().hasAll(['visualizadaEm', 'visualizacoesCount'])
+            && incoming().visualizadaEm is string
+            && incoming().visualizadaEm.size() >= 10
+            && incoming().visualizadaEm.size() <= 40
+            && (incoming().visualizacoesCount is int || incoming().visualizacoesCount is float)
+            && (
+              (!existing().keys().hasAny(['visualizacoesCount']) && incoming().visualizacoesCount == 1)
+              || (existing().keys().hasAny(['visualizacoesCount']) && incoming().visualizacoesCount == existing().visualizacoesCount + 1)
             )
           )
         );

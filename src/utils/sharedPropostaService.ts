@@ -38,6 +38,8 @@ export interface SharedPropostaSnapshot {
   numeroPedidoCompra?: string;
   decisaoNota?: string;
   decisaoEm?: string;
+  visualizadaEm?: string;
+  visualizacoesCount?: number;
   createdAt?: string | null;
   updatedAt?: string | null;
 }
@@ -133,6 +135,11 @@ export function decodeSharedPropostaDoc(docObj: any): SharedPropostaSnapshot | n
     numeroPedidoCompra: parsed.numeroPedidoCompra ? String(parsed.numeroPedidoCompra) : undefined,
     decisaoNota: parsed.decisaoNota ? String(parsed.decisaoNota) : undefined,
     decisaoEm: parsed.decisaoEm ? String(parsed.decisaoEm) : undefined,
+    visualizadaEm: parsed.visualizadaEm ? String(parsed.visualizadaEm) : undefined,
+    visualizacoesCount:
+      typeof parsed.visualizacoesCount === 'number' && Number.isFinite(parsed.visualizacoesCount)
+        ? Math.max(0, Math.floor(parsed.visualizacoesCount))
+        : undefined,
     createdAt: parsed.createdAt ? String(parsed.createdAt) : null,
     updatedAt: parsed.updatedAt ? String(parsed.updatedAt) : null,
   };
@@ -301,4 +308,75 @@ export async function submitBuyerDecisionToSharedProposta(
   }
 
   return { ok: true, decisaoEm };
+}
+
+/**
+ * Records a single session-deduplicated buyer open on an active capability-URL proposal.
+ * Uses Firestore REST `:commit` so `updatedAt` uses server `REQUEST_TIME` and increments
+ * `visualizacoesCount` monotonically by +1 without requiring seller authentication.
+ */
+export async function recordSharedPropostaView(
+  shareId: string,
+  currentCount?: number
+): Promise<boolean> {
+  const cleanId = String(shareId || '').trim();
+  if (!isValidPropostaShareId(cleanId)) return false;
+
+  const sessionKey = `talcha_viewed_prop_${cleanId}`;
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(sessionKey) === '1') {
+      return false;
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  const prev = typeof currentCount === 'number' && Number.isFinite(currentCount) ? Math.max(0, Math.floor(currentCount)) : 0;
+  if (prev >= 10000) return false;
+  const nextCount = prev + 1;
+
+  const rest = getFirebaseRestConfig();
+  if (!rest) return false;
+
+  const visualizadaEm = new Date().toISOString().slice(0, 30);
+  const docName = `projects/${rest.projectId}/databases/${rest.dbId}/documents/shared_propostas/${cleanId}`;
+
+  try {
+    const res = await fetch(`${rest.docBaseUrl}:commit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: docName,
+              fields: {
+                visualizadaEm: { stringValue: visualizadaEm },
+                visualizacoesCount: { integerValue: String(nextCount) },
+              },
+            },
+            updateMask: { fieldPaths: ['visualizadaEm', 'visualizacoesCount'] },
+            updateTransforms: [
+              {
+                fieldPath: 'updatedAt',
+                setToServerValue: 'REQUEST_TIME',
+              },
+            ],
+            currentDocument: { exists: true },
+          },
+        ],
+      }),
+    });
+    if (res.ok) {
+      try {
+        if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(sessionKey, '1');
+      } catch {
+        // ignore
+      }
+      return true;
+    }
+  } catch {
+    // Silent non-blocking view ping
+  }
+  return false;
 }

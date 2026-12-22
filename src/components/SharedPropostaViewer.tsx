@@ -8,6 +8,7 @@ import {
   buildPropostaShareUrl,
   copyPropostaShareUrl,
   fetchSharedPropostaById,
+  recordSharedPropostaView,
   submitBuyerDecisionToSharedProposta,
   type SharedPropostaSnapshot,
   type SharedPropostaStatus,
@@ -18,6 +19,7 @@ if (typeof globalThis !== 'undefined') {
     fetchSharedPropostaById,
     buildPropostaShareUrl,
     copyPropostaShareUrl,
+    recordSharedPropostaView,
     submitBuyerDecisionToSharedProposta,
   };
 }
@@ -313,6 +315,9 @@ export default function SharedPropostaViewer({ shareId, onClose }: SharedPropost
           if (res.aprovadoPorCargo) setCargo(res.aprovadoPorCargo);
           if (res.numeroPedidoCompra) setPo(res.numeroPedidoCompra);
           if (res.decisaoNota) setNota(res.decisaoNota);
+          if (res.ativo) {
+            recordSharedPropostaView(shareId, res.visualizacoesCount).catch(() => {});
+          }
         }
       })
       .finally(() => {
@@ -418,11 +423,13 @@ export default function SharedPropostaViewer({ shareId, onClose }: SharedPropost
       const bridge = (globalThis as any).__TALCHA_DASHBOARD_BRIDGE__ || {};
       const loadPdf = (globalThis as any).__TALCHA_LOAD_FINANCIAL_PDF__;
       const loadJsPdf = (globalThis as any).__TALCHA_LOAD_JSPDF__;
-      const [finMod, jsPdfCtor] = await Promise.all([
+      const loadLogos = (globalThis as any).__TALCHA_LOAD_LOGO_DATA_URLS__;
+      const [finMod, jsPdfCtor, loadedLogos] = await Promise.all([
         (globalThis as any).__TALCHA_FINANCIAL_CARTA_PDF__ ||
           (typeof loadPdf === 'function' ? loadPdf() : null),
         (globalThis as any).__TALCHA_JSPDF__ ||
           (typeof loadJsPdf === 'function' ? loadJsPdf() : null),
+        typeof loadLogos === 'function' ? loadLogos().catch(() => null) : null,
       ]);
       if (finMod && typeof finMod.exportFinancialSummaryAndCartaPdf === 'function') {
         const monthlyCups = proposta.xicarasDia * DAYS_PER_MONTH;
@@ -466,8 +473,8 @@ export default function SharedPropostaViewer({ shareId, onClose }: SharedPropost
           annualProfit: monthlyProfit * 12,
           teas: matchedTeas,
           language: 'pt',
-          talchaLogoBlackDataUrl: bridge.branding?.logoBlack || null,
-          talchaLogoWhiteDataUrl: bridge.branding?.logoWhite || null,
+          talchaLogoBlackDataUrl: loadedLogos?.logoBlack || bridge.branding?.logoBlack || null,
+          talchaLogoWhiteDataUrl: loadedLogos?.logoWhite || bridge.branding?.logoWhite || null,
           commercialPhone: commercialContact.phone,
           commercialEmail: commercialContact.email,
           jsPDFCtor: jsPdfCtor || (globalThis as any).__TALCHA_JSPDF__,

@@ -6,6 +6,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   Building2,
   Calendar,
@@ -17,11 +18,13 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileCheck2,
   FileText,
   Link2,
   LogIn,
   MessageCircle,
+  PackageCheck,
   PencilLine,
   Plus,
   RefreshCw,
@@ -77,6 +80,9 @@ export interface PropostaB2BDoc {
   numeroPedidoCompra?: string;
   decisaoNota?: string;
   decisaoEm?: string;
+  orderId?: string;
+  orderNumber?: string;
+  orderCreatedAt?: string;
   createdAt?: string | null;
   updatedAt?: string | null;
 }
@@ -85,6 +91,7 @@ export interface PropostasB2BHubProps {
   onOpenCarta?: () => void;
   onOpenSimulator?: () => void;
   onOpenCotacao?: () => void;
+  onOpenOrders?: () => void;
 }
 
 const CONSTRAINTS = {
@@ -199,6 +206,65 @@ function generateProposalCode(): string {
   return `PROP-${year}-${rand}`;
 }
 
+function generateReplenishmentOrderNumber(seed?: string): string {
+  const year = new Date().getFullYear();
+  if (seed) {
+    let hash = 0;
+    for (let i = 0; i < seed.length; i++) {
+      hash = (hash * 31 + seed.charCodeAt(i)) % 9000;
+    }
+    return `REP-${year}-${String(1000 + Math.abs(hash)).slice(0, 4)}`;
+  }
+  const rand = String(Math.floor(1000 + Math.random() * 9000));
+  return `REP-${year}-${rand}`;
+}
+
+function estimateStarterOrderTins(prop: Pick<PropostaB2BDoc, 'investimentoInicial' | 'xicarasDia' | 'blends'>): {
+  totalTins: number;
+  estimatedKg: number;
+} {
+  const blendFloor = Math.max(1, Array.isArray(prop.blends) ? prop.blends.length : 1);
+  let calc = blendFloor;
+  if (typeof prop.investimentoInicial === 'number' && prop.investimentoInicial > 0) {
+    calc = Math.round(prop.investimentoInicial / 181.25);
+  } else if (prop.xicarasDia > 0) {
+    calc = Math.round((prop.xicarasDia * DAYS_PER_MONTH) / 125);
+  }
+  const totalTins = Math.max(1, Math.min(500, Math.max(blendFloor, calc)));
+  const estimatedKg = Math.max(0.25, Math.min(250, Number((totalTins * 0.25).toFixed(2))));
+  return { totalTins, estimatedKg };
+}
+
+type ValidityAlert =
+  | { kind: 'expired'; daysDiff: number }
+  | { kind: 'expiring_soon'; daysDiff: number }
+  | null;
+
+function getValidityAlert(prop: PropostaB2BDoc): ValidityAlert {
+  if (prop.status === 'aprovada' || prop.status === 'recusada') return null;
+  if (!prop.validadeAte || !/^\d{4}-\d{2}-\d{2}$/.test(prop.validadeAte)) return null;
+  const [y, m, d] = prop.validadeAte.split('-').map(Number);
+  const target = new Date(y, m - 1, d);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const daysDiff = Math.round((target.getTime() - today.getTime()) / 86400000);
+  if (daysDiff < 0) return { kind: 'expired', daysDiff };
+  if (daysDiff <= 3) return { kind: 'expiring_soon', daysDiff };
+  return null;
+}
+
+function formatShortDateBr(iso?: string | null): string {
+  if (!iso) return '—';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '—';
+  return dt.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+}
+
+function hasBuyerViews(shared?: SharedPropostaSnapshot): boolean {
+  if (!shared) return false;
+  return Boolean(shared.visualizadaEm || (typeof shared.visualizacoesCount === 'number' && shared.visualizacoesCount > 0));
+}
+
 function emitSummaryEvent(list: PropostaB2BDoc[]) {
   try {
     const pendingCount = list.filter(
@@ -233,6 +299,7 @@ export default function PropostasB2BHub({
   onOpenCarta,
   onOpenSimulator,
   onOpenCotacao,
+  onOpenOrders,
 }: PropostasB2BHubProps) {
   const bridge = getBridge();
   const langCtx = bridge.useLang
@@ -265,7 +332,7 @@ export default function PropostasB2BHub({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  const [statusFilter, setStatusFilter] = useState<'todos' | PropostaB2BStatus>('todos');
+  const [statusFilter, setStatusFilter] = useState<'todos' | 'followup' | PropostaB2BStatus>('todos');
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -273,6 +340,7 @@ export default function PropostasB2BHub({
   const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
   const [sharingId, setSharingId] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [generatingOrderId, setGeneratingOrderId] = useState<string | null>(null);
   const [exportingPdfId, setExportingPdfId] = useState<string | null>(null);
   const [sharedMap, setSharedMap] = useState<Record<string, SharedPropostaSnapshot>>({});
 
@@ -502,6 +570,9 @@ export default function PropostasB2BHub({
                 numeroPedidoCompra: parsed.numeroPedidoCompra ? String(parsed.numeroPedidoCompra) : undefined,
                 decisaoNota: parsed.decisaoNota ? String(parsed.decisaoNota) : undefined,
                 decisaoEm: parsed.decisaoEm ? String(parsed.decisaoEm) : undefined,
+                orderId: parsed.orderId ? String(parsed.orderId) : undefined,
+                orderNumber: parsed.orderNumber ? String(parsed.orderNumber) : undefined,
+                orderCreatedAt: parsed.orderCreatedAt ? String(parsed.orderCreatedAt) : undefined,
                 createdAt: parsed.createdAt ? String(parsed.createdAt) : null,
                 updatedAt: parsed.updatedAt ? String(parsed.updatedAt) : null,
               });
@@ -747,6 +818,185 @@ export default function PropostasB2BHub({
     }
   };
 
+  const createOrderFromApprovedProposal = async (
+    prop: PropostaB2BDoc,
+    meta?: { approverName?: string; poNumber?: string }
+  ): Promise<{ orderId: string; orderNumber: string; orderCreatedAt: string } | null> => {
+    if (!uid || !fb?.db || !fb?.setDoc || !fb?.doc || !emailVerified) return null;
+    if (prop.orderId && prop.orderNumber) {
+      return {
+        orderId: prop.orderId,
+        orderNumber: prop.orderNumber,
+        orderCreatedAt: prop.orderCreatedAt || new Date().toISOString().slice(0, 30),
+      };
+    }
+
+    const orderId = sanitizeId(`rep_prop_${prop.id}`);
+    const orderNumber = generateReplenishmentOrderNumber(prop.codigo || prop.id);
+    const orderCreatedAt = new Date().toISOString().slice(0, 30);
+    const { totalTins, estimatedKg } = estimateStarterOrderTins(prop);
+
+    const blendNames = (prop.blends.length > 0 ? prop.blends : ['Earl Grey Especial'])
+      .map((b) => sanitizeStr(b, 100))
+      .filter(Boolean)
+      .slice(0, 20);
+    const establishmentName = sanitizeStr(prop.estabelecimento, 150, 'Estabelecimento Parceiro');
+    const requesterName = sanitizeStr(
+      meta?.approverName || prop.aprovadoPorNome || currentUser?.displayName || 'Compras B2B',
+      120,
+      'Compras B2B'
+    );
+    const poTag = sanitizeStr(meta?.poNumber || prop.numeroPedidoCompra || '', 60);
+    const noteParts = [
+      `Pedido inicial automático · Proposta ${prop.codigo}`,
+      poTag ? `PO: ${poTag}` : '',
+      prop.condicaoPagamento ? `Condição: ${prop.condicaoPagamento}` : '',
+    ].filter(Boolean);
+    const notes = sanitizeStr(noteParts.join(' · '), 500);
+
+    try {
+      const orderRef = fb.doc(fb.db, 'stock_replenishments', orderId);
+      let existsAlready = false;
+      if (typeof fb.getDoc === 'function') {
+        try {
+          const snap = await fb.getDoc(orderRef);
+          existsAlready = Boolean(snap && typeof snap.exists === 'function' && snap.exists());
+        } catch {
+          existsAlready = false;
+        }
+      }
+
+      if (!existsAlready) {
+        const orderPayload: Record<string, any> = {
+          id: orderId,
+          uid,
+          ownerId: uid,
+          orderNumber,
+          establishmentName,
+          requesterName,
+          blendNames,
+          totalTins,
+          estimatedKg,
+          priority: 'normal',
+          channel: 'dashboard',
+          status: 'solicitado',
+          createdAt: fb.serverTimestamp(),
+          updatedAt: fb.serverTimestamp(),
+        };
+        if (notes) orderPayload.notes = notes;
+        await fb.setDoc(orderRef, orderPayload);
+      }
+
+      const localOrder = {
+        id: orderId,
+        uid,
+        ownerId: uid,
+        orderNumber,
+        establishmentName,
+        requesterName,
+        blendNames,
+        totalTins,
+        estimatedKg,
+        priority: 'normal',
+        channel: 'dashboard',
+        notes,
+        status: 'solicitado',
+        createdAt: orderCreatedAt,
+        updatedAt: orderCreatedAt,
+        source: 'cloud',
+      };
+      try {
+        const storageKey = `talchapidia_stock_replenishments_v1_${uid}`;
+        const raw = localStorage.getItem(storageKey);
+        const existingLocal = raw ? JSON.parse(raw) : [];
+        const list = Array.isArray(existingLocal) ? existingLocal : [];
+        if (!list.some((item: any) => item && item.id === orderId)) {
+          localStorage.setItem(storageKey, JSON.stringify([localOrder, ...list]));
+        }
+      } catch {
+        // ignore localStorage errors
+      }
+      try {
+        window.dispatchEvent(new CustomEvent('talcha_replenishment_created', { detail: localOrder }));
+      } catch {
+        // ignore event errors
+      }
+
+      return { orderId, orderNumber, orderCreatedAt };
+    } catch (err) {
+      if (fb?.handleFirestoreError) {
+        try {
+          fb.handleFirestoreError(err, 'create', `stock_replenishments/${orderId}`);
+        } catch {
+          // logged
+        }
+      }
+      return null;
+    }
+  };
+
+  const handleGenerateOrderNow = async (prop: PropostaB2BDoc) => {
+    if (!uid || !fb?.db || !fb?.updateDoc || !fb?.doc) return;
+    setGeneratingOrderId(prop.id);
+    try {
+      const orderMeta = await createOrderFromApprovedProposal(prop, {
+        approverName: prop.aprovadoPorNome,
+        poNumber: prop.numeroPedidoCompra,
+      });
+      if (!orderMeta) {
+        showToast(
+          'error',
+          localize(
+            'Não foi possível gerar o pedido inicial agora. Tente novamente.',
+            'Could not generate the starter order right now. Please try again.',
+            'No se pudo generar el pedido inicial.'
+          )
+        );
+        return;
+      }
+      await fb.updateDoc(fb.doc(fb.db, 'propostas_b2b', prop.id), {
+        orderId: orderMeta.orderId,
+        orderNumber: orderMeta.orderNumber,
+        orderCreatedAt: orderMeta.orderCreatedAt,
+        updatedAt: fb.serverTimestamp(),
+      });
+      haptics?.success?.();
+      showToast(
+        'success',
+        localize(
+          `Pedido inicial ${orderMeta.orderNumber} criado e vinculado à proposta ${prop.codigo}!`,
+          `Starter order ${orderMeta.orderNumber} created and linked to ${prop.codigo}!`,
+          `¡Pedido inicial ${orderMeta.orderNumber} creado y vinculado a ${prop.codigo}!`
+        )
+      );
+      await fetchPropostas();
+    } catch {
+      showToast(
+        'error',
+        localize(
+          'O pedido foi iniciado, mas houve erro ao vinculá-lo à proposta.',
+          'Order was started, but linking it to the proposal failed.',
+          'Error al vincular el pedido a la propuesta.'
+        )
+      );
+    } finally {
+      setGeneratingOrderId(null);
+    }
+  };
+
+  const handleOpenOrdersDashboard = () => {
+    playClick();
+    if (onOpenOrders) {
+      onOpenOrders();
+      return;
+    }
+    try {
+      window.dispatchEvent(new CustomEvent('talcha_open_dashboard_orders'));
+    } catch {
+      // ignore
+    }
+  };
+
   const handleDecision = async (prop: PropostaB2BDoc, nextStatus: PropostaB2BStatus) => {
     if (!uid || !fb?.db || !fb?.updateDoc || !fb?.doc) return;
     const form = getDecisionForm(prop);
@@ -791,14 +1041,34 @@ export default function PropostasB2BHub({
       if (po) payload.numeroPedidoCompra = po;
       if (nota) payload.decisaoNota = nota;
 
+      const isApproving = nextStatus === 'aprovada';
+      let createdOrderMeta: { orderId: string; orderNumber: string; orderCreatedAt: string } | null = null;
+      if (isApproving && !prop.orderId) {
+        createdOrderMeta = await createOrderFromApprovedProposal(prop, {
+          approverName: nome,
+          poNumber: po,
+        });
+        if (createdOrderMeta) {
+          payload.orderId = createdOrderMeta.orderId;
+          payload.orderNumber = createdOrderMeta.orderNumber;
+          payload.orderCreatedAt = createdOrderMeta.orderCreatedAt;
+        }
+      }
+
       await fb.updateDoc(ref, payload);
       haptics?.success?.();
       const labels: Record<PropostaB2BStatus, string> = {
-        aprovada: localize(
-          `Proposta ${prop.codigo} aprovada oficialmente!`,
-          `Proposal ${prop.codigo} approved!`,
-          `¡Propuesta ${prop.codigo} aprobada!`
-        ),
+        aprovada: createdOrderMeta
+          ? localize(
+              `Proposta ${prop.codigo} aprovada! Pedido inicial ${createdOrderMeta.orderNumber} criado automaticamente.`,
+              `Proposal ${prop.codigo} approved! Starter order ${createdOrderMeta.orderNumber} created automatically.`,
+              `¡Propuesta ${prop.codigo} aprobada! Pedido inicial ${createdOrderMeta.orderNumber} creado automáticamente.`
+            )
+          : localize(
+              `Proposta ${prop.codigo} aprovada oficialmente!`,
+              `Proposal ${prop.codigo} approved!`,
+              `¡Propuesta ${prop.codigo} aprobada!`
+            ),
         ajustes_solicitados: localize(
           `Solicitação de ajustes registrada em ${prop.codigo}.`,
           `Revision request logged on ${prop.codigo}.`,
@@ -1083,15 +1353,35 @@ export default function PropostasB2BHub({
       if (shared.aprovadoPorCargo) payload.aprovadoPorCargo = shared.aprovadoPorCargo;
       if (shared.numeroPedidoCompra) payload.numeroPedidoCompra = shared.numeroPedidoCompra;
       if (shared.decisaoNota) payload.decisaoNota = shared.decisaoNota;
+
+      let createdOrderMeta: { orderId: string; orderNumber: string; orderCreatedAt: string } | null = null;
+      if (shared.status === 'aprovada' && !prop.orderId) {
+        createdOrderMeta = await createOrderFromApprovedProposal(prop, {
+          approverName: shared.aprovadoPorNome,
+          poNumber: shared.numeroPedidoCompra,
+        });
+        if (createdOrderMeta) {
+          payload.orderId = createdOrderMeta.orderId;
+          payload.orderNumber = createdOrderMeta.orderNumber;
+          payload.orderCreatedAt = createdOrderMeta.orderCreatedAt;
+        }
+      }
+
       await fb.updateDoc(ref, payload);
       haptics?.success?.();
       showToast(
         'success',
-        localize(
-          `Decisão do cliente sincronizada em ${prop.codigo}!`,
-          `Buyer decision synced to ${prop.codigo}!`,
-          `¡Decisión sincronizada en ${prop.codigo}!`
-        )
+        createdOrderMeta
+          ? localize(
+              `Decisão sincronizada e pedido inicial ${createdOrderMeta.orderNumber} criado automaticamente!`,
+              `Decision synced and starter order ${createdOrderMeta.orderNumber} created automatically!`,
+              `¡Decisión sincronizada y pedido ${createdOrderMeta.orderNumber} creado automáticamente!`
+            )
+          : localize(
+              `Decisão do cliente sincronizada em ${prop.codigo}!`,
+              `Buyer decision synced to ${prop.codigo}!`,
+              `¡Decisión sincronizada en ${prop.codigo}!`
+            )
       );
       await fetchPropostas();
     } catch {
@@ -1113,11 +1403,13 @@ export default function PropostasB2BHub({
     try {
       const loader = (globalThis as any).__TALCHA_LOAD_FINANCIAL_PDF__;
       const jsPdfLoader = (globalThis as any).__TALCHA_LOAD_JSPDF__;
-      const [mod, loadedJsPdf] = await Promise.all([
+      const logoLoader = (globalThis as any).__TALCHA_LOAD_LOGO_DATA_URLS__;
+      const [mod, loadedJsPdf, loadedLogos] = await Promise.all([
         (globalThis as any).__TALCHA_FINANCIAL_CARTA_PDF__ ||
           (typeof loader === 'function' ? loader() : null),
         (globalThis as any).__TALCHA_JSPDF__ ||
           (typeof jsPdfLoader === 'function' ? jsPdfLoader() : null),
+        typeof logoLoader === 'function' ? logoLoader().catch(() => null) : null,
       ]);
       if (mod && typeof mod.exportFinancialSummaryAndCartaPdf === 'function') {
         const jsPdfCtor = loadedJsPdf || (globalThis as any).__TALCHA_JSPDF__;
@@ -1162,8 +1454,8 @@ export default function PropostasB2BHub({
           annualProfit: monthlyProfit * 12,
           teas: matchedTeas,
           language: language === 'en' ? 'en' : language === 'es' ? 'es' : 'pt',
-          talchaLogoBlackDataUrl: bridge.branding?.logoBlack || null,
-          talchaLogoWhiteDataUrl: bridge.branding?.logoWhite || null,
+          talchaLogoBlackDataUrl: loadedLogos?.logoBlack || bridge.branding?.logoBlack || null,
+          talchaLogoWhiteDataUrl: loadedLogos?.logoWhite || bridge.branding?.logoWhite || null,
           commercialPhone: commercialContact.phone,
           commercialEmail: commercialContact.email,
           jsPDFCtor: jsPdfCtor,
@@ -1221,8 +1513,9 @@ export default function PropostasB2BHub({
   };
 
   const pipelineStats = useMemo(() => {
-    const counts: Record<'todos' | PropostaB2BStatus, number> = {
+    const counts: Record<'todos' | 'followup' | PropostaB2BStatus, number> = {
       todos: propostas.length,
+      followup: 0,
       pendente: 0,
       em_analise: 0,
       ajustes_solicitados: 0,
@@ -1231,28 +1524,49 @@ export default function PropostasB2BHub({
     };
     let approvedMonthly = 0;
     let openMonthly = 0;
+    let viewedCount = 0;
+    let expiringCount = 0;
     for (const p of propostas) {
       counts[p.status] = (counts[p.status] || 0) + 1;
       if (p.status === 'aprovada') approvedMonthly += p.valorMensalEstimado;
       else if (p.status !== 'recusada') openMonthly += p.valorMensalEstimado;
+
+      const sp = sharedMap[p.id];
+      const vAlert = getValidityAlert(p);
+      const isViewed = hasBuyerViews(sp);
+      const isResponded = hasNewBuyerDecision(p, sp);
+      if (isViewed && p.status !== 'aprovada' && p.status !== 'recusada') viewedCount += 1;
+      if (vAlert) expiringCount += 1;
+      if (isResponded || (isViewed && p.status !== 'aprovada' && p.status !== 'recusada') || vAlert) {
+        counts.followup += 1;
+      }
     }
-    return { counts, approvedMonthly, openMonthly };
-  }, [propostas]);
+    return { counts, approvedMonthly, openMonthly, viewedCount, expiringCount };
+  }, [propostas, sharedMap]);
 
   const filteredPropostas = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return propostas.filter((p) => {
-      if (statusFilter !== 'todos' && p.status !== statusFilter) return false;
+      if (statusFilter === 'followup') {
+        const sp = sharedMap[p.id];
+        const vAlert = getValidityAlert(p);
+        const isViewedOpen = hasBuyerViews(sp) && p.status !== 'aprovada' && p.status !== 'recusada';
+        const isResponded = hasNewBuyerDecision(p, sp);
+        if (!isResponded && !isViewedOpen && !vAlert) return false;
+      } else if (statusFilter !== 'todos' && p.status !== statusFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         p.codigo.toLowerCase().includes(q) ||
         p.titulo.toLowerCase().includes(q) ||
         p.estabelecimento.toLowerCase().includes(q) ||
         (p.numeroPedidoCompra || '').toLowerCase().includes(q) ||
+        (p.orderNumber || '').toLowerCase().includes(q) ||
         p.blends.some((b) => b.toLowerCase().includes(q))
       );
     });
-  }, [propostas, statusFilter, searchTerm]);
+  }, [propostas, sharedMap, statusFilter, searchTerm]);
 
   const renderTimeline = (status: PropostaB2BStatus) => {
     const steps = [
@@ -1488,6 +1802,7 @@ export default function PropostasB2BHub({
               {(
                 [
                   { id: 'todos', label: localize('Todas', 'All', 'Todas') },
+                  { id: 'followup', label: localize('Follow-up', 'Follow-up', 'Seguimiento') },
                   { id: 'pendente', label: localize('Pendentes', 'Pending', 'Pendientes') },
                   { id: 'em_analise', label: localize('Em Análise', 'In Review', 'En Revisión') },
                   { id: 'ajustes_solicitados', label: localize('Ajustes', 'Revisions', 'Ajustes') },
@@ -1496,6 +1811,7 @@ export default function PropostasB2BHub({
                 ] as const
               ).map((tab) => {
                 const active = statusFilter === tab.id;
+                const isFollowupHot = tab.id === 'followup' && pipelineStats.counts.followup > 0;
                 return (
                   <button
                     key={tab.id}
@@ -1509,7 +1825,9 @@ export default function PropostasB2BHub({
                     className={`min-h-[40px] sm:min-h-[36px] px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 snap-start ${
                       active
                         ? 'bg-[#1E1B18] dark:bg-[#FAF8F5] text-white dark:text-[#1E1B18]'
-                        : 'bg-white dark:bg-[#191612] border border-[#E5DACB] dark:border-[#332D26] text-[#5C564D] dark:text-[#B8AFA2] hover:border-[#8B2635]'
+                        : isFollowupHot
+                          ? 'bg-[#FAF5EB] dark:bg-[#261E14] border border-[#C68A36] text-[#8A5A19] dark:text-[#F3D78E] hover:bg-[#F4EAD2]'
+                          : 'bg-white dark:bg-[#191612] border border-[#E5DACB] dark:border-[#332D26] text-[#5C564D] dark:text-[#B8AFA2] hover:border-[#8B2635]'
                     }`}
                   >
                     {tab.label} ({pipelineStats.counts[tab.id]})
@@ -1849,11 +2167,13 @@ export default function PropostasB2BHub({
                   prop.status === 'recusada';
                 const linkedShare = sharedMap[prop.id];
                 const buyerPendingSync = hasNewBuyerDecision(prop, linkedShare);
+                const buyerViewed = hasBuyerViews(linkedShare);
+                const validityAlert = getValidityAlert(prop);
                 const shareUrl = linkedShare ? buildPropostaShareUrl(linkedShare.id) : '';
                 const waText = encodeURIComponent(
                   `Olá Talchá! Sobre a proposta *${prop.codigo}* (${prop.estabelecimento}) — Status: *${meta.label}*${
                     prop.numeroPedidoCompra ? ` · PO: ${prop.numeroPedidoCompra}` : ''
-                  }${
+                  }${prop.orderNumber ? ` · Pedido: ${prop.orderNumber}` : ''}${
                     prop.aprovadoPorNome ? ` · Responsável: ${prop.aprovadoPorNome}` : ''
                   }. Receita estimada: ${formatBrl(prop.valorMensalEstimado)}/mês.${
                     shareUrl && linkedShare?.ativo ? `\n\nLink para aprovação online:\n${shareUrl}` : ''
@@ -1867,7 +2187,9 @@ export default function PropostasB2BHub({
                     className={`rounded-2xl bg-white dark:bg-[#191612] border overflow-hidden shadow-2xs transition-colors ${
                       buyerPendingSync
                         ? 'border-[#C68A36] ring-1 ring-[#C68A36]/30'
-                        : 'border-[#E5DACB] dark:border-[#332D26]'
+                        : validityAlert?.kind === 'expired'
+                          ? 'border-[#C97B86] dark:border-[#6A313A]'
+                          : 'border-[#E5DACB] dark:border-[#332D26]'
                     }`}
                   >
                     {/* Header Row */}
@@ -1880,7 +2202,7 @@ export default function PropostasB2BHub({
                       className="w-full p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left cursor-pointer hover:bg-[#FAF7F2]/60 dark:hover:bg-white/[0.02] transition-colors"
                     >
                       <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                           <span className="font-mono text-[11px] font-bold text-[#8B2635] dark:text-[#F3D78E]">
                             {prop.codigo}
                           </span>
@@ -1888,15 +2210,51 @@ export default function PropostasB2BHub({
                             <span className={`w-1.5 h-1.5 rounded-full ${meta.dot}`} />
                             {meta.label}
                           </span>
-                          {linkedShare?.ativo && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#FAF5EB] dark:bg-[#261E14] border border-[#C68A36]/50 text-[#8A5A19] dark:text-[#F3D78E] inline-flex items-center gap-1">
-                              <Link2 className="w-2.5 h-2.5" />
-                              {localize('Link ativo', 'Link active', 'Enlace activo')}
-                            </span>
-                          )}
                           {buyerPendingSync && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#C68A36] text-white">
                               {localize('Nova resposta do cliente!', 'Buyer responded!', '¡Respuesta recibida!')}
+                            </span>
+                          )}
+                          {linkedShare?.ativo && !buyerPendingSync && (
+                            <span className="text-[10.5px] font-semibold text-[#8A5A19] dark:text-[#F3D78E] inline-flex items-center gap-1">
+                              <Link2 className="w-3 h-3" />
+                              {localize('Link ativo', 'Link active', 'Enlace activo')}
+                            </span>
+                          )}
+                          {buyerViewed && linkedShare && (
+                            <span className="text-[10.5px] font-semibold text-[#235428] dark:text-[#7FE08A] inline-flex items-center gap-1 tabular-nums">
+                              <Eye className="w-3 h-3" />
+                              {localize('Vista', 'Viewed', 'Vista')}
+                              {typeof linkedShare.visualizacoesCount === 'number' && linkedShare.visualizacoesCount > 0
+                                ? ` ${linkedShare.visualizacoesCount}×`
+                                : ''}
+                              {linkedShare.visualizadaEm ? ` · ${formatShortDateBr(linkedShare.visualizadaEm)}` : ''}
+                            </span>
+                          )}
+                          {validityAlert && (
+                            <span
+                              className={`text-[10.5px] font-semibold inline-flex items-center gap-1 tabular-nums ${
+                                validityAlert.kind === 'expired'
+                                  ? 'text-[#8B2635] dark:text-[#EE94A0]'
+                                  : 'text-[#9A5A17] dark:text-[#F0C975]'
+                              }`}
+                            >
+                              <AlertTriangle className="w-3 h-3" />
+                              {validityAlert.kind === 'expired'
+                                ? localize('Expirada', 'Expired', 'Vencida')
+                                : validityAlert.daysDiff === 0
+                                  ? localize('Expira hoje', 'Expires today', 'Vence hoy')
+                                  : localize(
+                                      `Expira em ${validityAlert.daysDiff}d`,
+                                      `Expires in ${validityAlert.daysDiff}d`,
+                                      `Vence en ${validityAlert.daysDiff}d`
+                                    )}
+                            </span>
+                          )}
+                          {prop.orderNumber && (
+                            <span className="text-[10.5px] font-mono font-semibold text-[#235428] dark:text-[#7FE08A] inline-flex items-center gap-1">
+                              <PackageCheck className="w-3 h-3" />
+                              {prop.orderNumber}
                             </span>
                           )}
                           {prop.numeroPedidoCompra && (
@@ -2097,6 +2455,49 @@ export default function PropostasB2BHub({
                             </div>
                           )}
 
+                          {linkedShare && (buyerViewed || validityAlert) && (
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] tabular-nums pt-0.5">
+                              {buyerViewed && (
+                                <span className="inline-flex items-center gap-1.5 font-semibold text-[#235428] dark:text-[#7FE08A]">
+                                  <Eye className="w-3.5 h-3.5" />
+                                  {localize(
+                                    `Visualizada pelo cliente ${linkedShare.visualizacoesCount || 1}×${linkedShare.visualizadaEm ? ` · último acesso em ${formatDateBr(linkedShare.visualizadaEm)}` : ''}`,
+                                    `Opened by buyer ${linkedShare.visualizacoesCount || 1}×${linkedShare.visualizadaEm ? ` · last viewed ${formatDateBr(linkedShare.visualizadaEm)}` : ''}`,
+                                    `Vista por el cliente ${linkedShare.visualizacoesCount || 1}×${linkedShare.visualizadaEm ? ` · último acceso ${formatDateBr(linkedShare.visualizadaEm)}` : ''}`
+                                  )}
+                                </span>
+                              )}
+                              {validityAlert && (
+                                <span
+                                  className={`inline-flex items-center gap-1.5 font-semibold ${
+                                    validityAlert.kind === 'expired'
+                                      ? 'text-[#8B2635] dark:text-[#EE94A0]'
+                                      : 'text-[#9A5A17] dark:text-[#F0C975]'
+                                  }`}
+                                >
+                                  <AlertTriangle className="w-3.5 h-3.5" />
+                                  {validityAlert.kind === 'expired'
+                                    ? localize(
+                                        `Validade expirada em ${formatDateBr(prop.validadeAte)} — atualize antes de reenviar.`,
+                                        `Expired on ${formatDateBr(prop.validadeAte)} — update before resending.`,
+                                        `Vencida el ${formatDateBr(prop.validadeAte)} — actualiza antes de reenviar.`
+                                      )
+                                    : validityAlert.daysDiff === 0
+                                      ? localize(
+                                          'Atenção: proposta expira hoje.',
+                                          'Heads up: proposal expires today.',
+                                          'Atención: la propuesta vence hoy.'
+                                        )
+                                      : localize(
+                                          `Atenção: expira em ${validityAlert.daysDiff} dia(s) (${formatDateBr(prop.validadeAte)}).`,
+                                          `Heads up: expires in ${validityAlert.daysDiff} day(s) (${formatDateBr(prop.validadeAte)}).`,
+                                          `Atención: vence en ${validityAlert.daysDiff} día(s) (${formatDateBr(prop.validadeAte)}).`
+                                        )}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
                           {buyerPendingSync && linkedShare && (
                             <div className="p-3 rounded-lg bg-[#EAF3EA] dark:bg-[#1A2D1C] border border-[#BCD4BF] dark:border-[#2C492E] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[#235428] dark:text-[#7FE08A]">
                               <div className="space-y-0.5">
@@ -2162,6 +2563,67 @@ export default function PropostasB2BHub({
                             {prop.decisaoNota && <p className="italic">{prop.decisaoNota}</p>}
                           </div>
                         )}
+
+                        {/* Post-Approval Onboarding & Order Handoff Panel */}
+                        {prop.status === 'aprovada' && (() => {
+                          const est = estimateStarterOrderTins(prop);
+                          return (
+                            <div className="p-4 rounded-xl bg-[#F4FAF5] dark:bg-[#142316] border border-[#9EC3A2] dark:border-[#2E5532] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                              <div className="space-y-1">
+                                <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#235428] dark:text-[#7FE08A] inline-flex items-center gap-1.5">
+                                  <PackageCheck className="w-3.5 h-3.5" />
+                                  {prop.orderNumber
+                                    ? localize('Pedido Inicial Gerado & Handoff Ativo', 'Starter Order Created & Active', 'Pedido Inicial Generado')
+                                    : localize('Onboarding Pós-Aprovação', 'Post-Approval Onboarding', 'Onboarding Post-Aprobación')}
+                                </span>
+                                {prop.orderNumber ? (
+                                  <p className="text-[#1E4722] dark:text-[#C5F0C9] leading-relaxed tabular-nums">
+                                    {localize('Pedido', 'Order', 'Pedido')}{' '}
+                                    <strong className="font-mono">{prop.orderNumber}</strong> · {est.totalTins}{' '}
+                                    {localize('latas estimadas', 'est. tins', 'latas est.')} ({est.estimatedKg.toFixed(2)} kg)
+                                    {prop.orderCreatedAt ? ` · ${formatDateBr(prop.orderCreatedAt)}` : ''}
+                                  </p>
+                                ) : (
+                                  <p className="text-[#235428]/90 dark:text-[#A9DFB0] leading-relaxed tabular-nums">
+                                    {localize(
+                                      `Pronto para gerar o pedido inicial (~${est.totalTins} latas / ${est.estimatedKg.toFixed(2)} kg) diretamente em Pedidos de Reposição.`,
+                                      `Ready to create the starter order (~${est.totalTins} tins / ${est.estimatedKg.toFixed(2)} kg) in Replenishment Orders.`,
+                                      `Listo para generar el pedido inicial (~${est.totalTins} latas / ${est.estimatedKg.toFixed(2)} kg).`
+                                    )}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                {prop.orderNumber ? (
+                                  <button
+                                    id={`btn-ver-pedido-${prop.id}`}
+                                    type="button"
+                                    onClick={handleOpenOrdersDashboard}
+                                    className="min-h-[40px] sm:min-h-[36px] px-3.5 py-1.5 rounded-lg bg-[#2E6B34] hover:bg-[#245629] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                  >
+                                    <span>{localize('Ver em Pedidos de Reposição', 'View in Replenishment Orders', 'Ver en Pedidos')}</span>
+                                    <ArrowRight className="w-3.5 h-3.5" />
+                                  </button>
+                                ) : (
+                                  <button
+                                    id={`btn-gerar-pedido-${prop.id}`}
+                                    type="button"
+                                    disabled={generatingOrderId === prop.id}
+                                    onClick={() => handleGenerateOrderNow(prop)}
+                                    className="min-h-[40px] sm:min-h-[36px] px-3.5 py-1.5 rounded-lg bg-[#2E6B34] hover:bg-[#245629] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                  >
+                                    <PackageCheck className="w-3.5 h-3.5" />
+                                    <span>
+                                      {generatingOrderId === prop.id
+                                        ? localize('Gerando Pedido...', 'Creating Order...', 'Generando...')
+                                        : localize('Gerar Pedido Inicial', 'Generate Starter Order', 'Generar Pedido')}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
 
                         {/* Interactive Decision Controls */}
                         {canDecide && (

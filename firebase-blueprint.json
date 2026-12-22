@@ -1277,6 +1277,25 @@
           "description": "ISO timestamp of the latest formal approval decision.",
           "maxLength": 40
         },
+        "orderId": {
+          "type": "string",
+          "description": "Linked /stock_replenishments/{orderId} created automatically upon approval.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "orderNumber": {
+          "type": "string",
+          "description": "Human-readable replenishment order number (e.g., REP-2026-4812).",
+          "minLength": 3,
+          "maxLength": 40
+        },
+        "orderCreatedAt": {
+          "type": "string",
+          "description": "ISO timestamp when the initial replenishment order was generated.",
+          "minLength": 10,
+          "maxLength": 40
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -1451,6 +1470,16 @@
           "type": "string",
           "description": "ISO timestamp of the latest formal approval decision.",
           "maxLength": 40
+        },
+        "visualizadaEm": {
+          "type": "string",
+          "description": "ISO timestamp of the most recent buyer view of the shared proposal link.",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "visualizacoesCount": {
+          "type": "number",
+          "description": "Monotonic counter of buyer link opens (0 to 10000)."
         },
         "createdAt": {
           "type": "string",

@@ -82,6 +82,7 @@ import DashboardEstabelecimento, {
   type HydratedCartaChaPayload,
 } from './components/DashboardEstabelecimento';
 import ComparadorCustosConsultoria from './components/ComparadorCustosConsultoria';
+import ComparativoFornecedoresB2B from './components/ComparativoFornecedoresB2B';
 import ConsultoriaFaqGemini from './components/ConsultoriaFaqGemini';
 import FaqInterativoGemini from './components/FaqInterativoGemini';
 import SharedCartaViewer from './components/SharedCartaViewer';
@@ -5461,6 +5462,15 @@ export default function App() {
 
             {/* Comparativo Visual: Chás Convencionais vs. Talchá */}
             <ComparadorCustosConsultoria
+              onOpenLeadModal={() => {
+                setContactSubmitted(false);
+                setContactModalOpen(true);
+              }}
+              onNavigateToCarta={() => setActiveTab('curadoria')}
+            />
+
+            {/* Comparativo de Fornecedores B2B vs. Mercado Tradicional */}
+            <ComparativoFornecedoresB2B
               onOpenLeadModal={() => {
                 setContactSubmitted(false);
                 setContactModalOpen(true);
