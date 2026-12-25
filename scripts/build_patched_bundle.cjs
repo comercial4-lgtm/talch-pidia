@@ -55,8 +55,10 @@ const VENDOR_JSPDF_TS = path.resolve(__dirname, '../src/chunks/vendorJsPdf.ts');
 const DASHBOARD_ANALYTICS_TS = path.resolve(__dirname, '../src/chunks/dashboardAnalyticsChunk.ts');
 const DASHBOARD_CALENDAR_TS = path.resolve(__dirname, '../src/chunks/dashboardCalendarChunk.ts');
 const DASHBOARD_ORDERS_TS = path.resolve(__dirname, '../src/chunks/dashboardOrdersChunk.ts');
+const DASHBOARD_WEBHOOKS_TS = path.resolve(__dirname, '../src/chunks/dashboardWebhooksChunk.ts');
+const DASHBOARD_CONVERSION_TS = path.resolve(__dirname, '../src/chunks/dashboardConversionChunk.ts');
 const CHUNKS_DIR = path.resolve(__dirname, '../public/assets/chunks');
-const CHUNK_CACHE_VERSION = 'v112';
+const CHUNK_CACHE_VERSION = 'v120';
 
 function stripTopLevelBlock(css, prefix) {
   let out = '';
@@ -326,7 +328,7 @@ async function main() {
   const vendorBothBridge = makeVendorBridgePlugin({ externalRecharts: true, externalFirebase: true });
 
   const replaceHeroMarkup =
-    '(0,Z.jsx)(`div`,{className:`absolute inset-0 bg-gradient-to-b from-[#0A120E]/20 via-[#0A120E]/60 via-45% to-[#0A120E]/95 md:hidden pointer-events-none`}),(0,Z.jsx)(`div`,{className:`absolute inset-0 hidden md:block bg-gradient-to-r from-[#0A120E]/85 via-[#0A120E]/40 via-45% to-transparent pointer-events-none`}),(0,Z.jsx)(`div`,{className:`relative z-10 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-20 sm:pt-16 pb-6 sm:pb-12 mt-auto sm:my-auto`,children:(0,Z.jsxs)(`div`,{className:`w-full max-w-2xl lg:max-w-3xl space-y-3.5 sm:space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-700`,children:[(0,Z.jsxs)(`div`,{className:`sm:hidden flex items-center gap-2.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F3D78E]`,children:[(0,Z.jsx)(`span`,{className:`w-6 h-[1.5px] bg-[#C68A36] shrink-0`,"aria-hidden":`true`}),(0,Z.jsx)(`span`,{children:a===`en`?`Talchá · B2B Tea Curation`:a===`es`?`Talchá · Curaduría B2B`:`Talchá · Curadoria B2B de Chás`})]}),(0,Z.jsxs)(`h1`,{className:`font-serif-editorial text-[2.125rem] sm:text-4xl md:text-6xl lg:text-7xl font-bold tracking-tight text-[#FAF7F2] leading-[1.08] text-balance drop-shadow-[0_2px_14px_rgba(0,0,0,0.88)] sm:drop-shadow-md`,children:[i(`hero.headlineStart`),` `,(0,Z.jsx)(`span`,{className:`italic font-semibold sm:font-normal text-[#F3D78E] sm:text-[#D89B48] drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]`,children:i(`hero.headlineAccent`)}),` `,i(`hero.headlineEnd`)]}),(0,Z.jsx)(`p`,{className:`text-[15px] sm:text-lg md:text-xl text-[#FAF7F2]/90 sm:text-[#EBE4D8] font-normal sm:font-light leading-relaxed max-w-[34ch] sm:max-w-xl text-balance drop-shadow-[0_1px_8px_rgba(0,0,0,0.88)] sm:drop-shadow-sm`,children:i(`hero.subtitle`)}),(0,Z.jsxs)(`div`,{className:`w-full pt-2 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 sm:gap-4 sm:max-w-none`,children:[(0,Z.jsxs)(`button`,{type:`button`,onClick:m,className:`relative w-full sm:w-auto px-5 sm:px-8 py-3.5 sm:py-4 rounded-xl sm:rounded-full bg-gradient-to-r from-[#173322] via-[#22442E] to-[#173322] hover:from-[#1d3d2a] hover:to-[#2c5339] text-[#FAF7F2] border-2 border-[#C68A36] font-semibold text-[15px] sm:text-base shadow-[0_6px_22px_rgba(198,138,54,0.32)] sm:shadow-[0_0_24px_rgba(198,138,54,0.4)] hover:shadow-[0_0_36px_rgba(198,138,54,0.6)] sm:ring-4 sm:ring-[#C68A36]/25 sm:hover:ring-[#C68A36]/50 transition-all duration-300 flex items-center justify-center gap-3 group cursor-pointer active:scale-[0.99] min-h-[52px]`,id:`hero-cta-encontrar-cha`,children:[(0,Z.jsx)(`div`,{className:`w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-[#C68A36]/25 flex items-center justify-center group-hover:bg-[#C68A36]/40 transition-colors shrink-0`,children:(0,Z.jsx)(it,{className:`w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#F3D78E] group-hover:scale-110 transition-transform`})}),(0,Z.jsx)(`span`,{className:`tracking-wide font-semibold sm:font-medium`,children:i(`hero.findTea`)}),(0,Z.jsx)(k,{className:`w-4 h-4 text-[#DDD4C4] group-hover:translate-x-1 transition-transform shrink-0`})]}),(0,Z.jsxs)(`button`,{type:`button`,onClick:()=>{Q.light();try{window.dispatchEvent(new CustomEvent(`talcha_open_cotacao`,{detail:{line:`granel`}}))}catch{}},className:`w-full sm:w-auto px-5 sm:px-6 py-3.5 sm:py-4 rounded-xl sm:rounded-full bg-[#8B2635]/90 hover:bg-[#8B2635] text-[#FAF7F2] border border-[#C68A36]/75 hover:border-[#F3D78E] backdrop-blur-md font-semibold text-sm sm:text-base shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] min-h-[48px]`,id:`hero-cta-montar-cotacao`,children:[(0,Z.jsxs)(`svg`,{viewBox:`0 0 24 24`,fill:`none`,stroke:`currentColor`,strokeWidth:2,strokeLinecap:`round`,strokeLinejoin:`round`,className:`w-4 h-4 text-[#F3D78E] shrink-0`,children:[(0,Z.jsx)(`path`,{d:`M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z`}),(0,Z.jsx)(`path`,{d:`M3 6h18`}),(0,Z.jsx)(`path`,{d:`M16 10a4 4 0 0 1-8 0`})]}),(0,Z.jsx)(`span`,{children:a===`en`?`Build B2B Quote`:a===`es`?`Armar Cotización`:`Montar Cotação`})]}),(0,Z.jsxs)(`button`,{type:`button`,onClick:()=>{Q.light(),t()},className:`w-full sm:w-auto px-5 sm:px-6 py-3.5 sm:py-4 rounded-xl sm:rounded-full bg-[#1E1B18]/75 sm:bg-black/35 hover:bg-black/60 text-[#FAF7F2] sm:text-[#DDD4C4] hover:text-[#FAF7F2] border border-[#C68A36]/45 sm:border-white/20 hover:border-white/40 backdrop-blur-md font-medium text-sm sm:text-base shadow-sm transition-all flex items-center justify-center gap-2.5 cursor-pointer active:scale-[0.99] min-h-[48px]`,id:`hero-cta-explorar-talchapidia`,children:[(0,Z.jsx)(_e,{className:`w-4 h-4 text-[#F3D78E] sm:text-[#DDD4C4]/80 group-hover:text-white shrink-0`}),(0,Z.jsx)(`span`,{children:i(`hero.explore`)})]})]}),(0,Z.jsxs)(`div`,{className:`w-full pt-3 sm:pt-2 mt-1 sm:mt-0 border-t border-white/15 sm:border-t-0 grid grid-cols-3 sm:flex sm:flex-wrap items-start sm:items-center gap-2 sm:gap-x-3 gap-y-1 text-[11px] sm:text-sm text-[#DDD4C4]/90 sm:text-[#DDD4C4]/85`,children:[(0,Z.jsxs)(`span`,{className:`flex flex-col sm:flex-row sm:items-center sm:gap-1 leading-tight`,children:[(0,Z.jsx)(`strong`,{className:`text-sm text-[#FAF7F2] font-semibold tabular-nums`,children:`+500`}),` `,i(`hero.venues`)]}),(0,Z.jsx)(`span`,{"aria-hidden":`true`,className:`hidden sm:inline text-[#8E867B]`,children:`·`}),(0,Z.jsxs)(`span`,{className:`flex flex-col sm:flex-row sm:items-center sm:gap-1 leading-tight`,children:[(0,Z.jsx)(`strong`,{className:`text-sm text-[#FAF7F2] font-semibold`,children:`100%`}),` `,i(`hero.leaves`)]}),(0,Z.jsx)(`span`,{"aria-hidden":`true`,className:`hidden sm:inline text-[#8E867B]`,children:`·`}),(0,Z.jsxs)(`span`,{className:`flex flex-col sm:flex-row sm:items-center sm:gap-1 leading-tight`,children:[(0,Z.jsx)(`strong`,{className:`text-sm text-[#6FD47B] font-semibold tabular-nums`,children:`+750%`}),` `,i(`hero.margin`)]})]})]})})';
+    '(0,Z.jsx)(`div`,{className:`absolute inset-0 bg-gradient-to-b from-[#0A120E]/20 via-[#0A120E]/60 via-45% to-[#0A120E]/95 md:hidden pointer-events-none`}),(0,Z.jsx)(`div`,{className:`absolute inset-0 hidden md:block bg-gradient-to-r from-[#0A120E]/85 via-[#0A120E]/40 via-45% to-transparent pointer-events-none`}),(0,Z.jsx)(HeroCssSteamParticles,{}),(0,Z.jsx)(`div`,{className:`relative z-10 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-20 sm:pt-16 pb-6 sm:pb-12 mt-auto sm:my-auto`,children:(0,Z.jsxs)(`div`,{className:`w-full max-w-2xl lg:max-w-3xl space-y-3.5 sm:space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-700`,children:[(0,Z.jsxs)(`div`,{className:`sm:hidden flex items-center gap-2.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#F3D78E]`,children:[(0,Z.jsx)(`span`,{className:`w-6 h-[1.5px] bg-[#C68A36] shrink-0`,"aria-hidden":`true`}),(0,Z.jsx)(`span`,{children:a===`en`?`Talchá · B2B Tea Curation`:a===`es`?`Talchá · Curaduría B2B`:`Talchá · Curadoria B2B de Chás`})]}),(0,Z.jsxs)(`h1`,{className:`font-serif-editorial text-[2.125rem] sm:text-4xl md:text-6xl lg:text-7xl font-bold tracking-tight text-[#FAF7F2] leading-[1.08] text-balance drop-shadow-[0_2px_14px_rgba(0,0,0,0.88)] sm:drop-shadow-md`,children:[i(`hero.headlineStart`),` `,(0,Z.jsx)(`span`,{className:`italic font-semibold sm:font-normal text-[#F3D78E] sm:text-[#D89B48] drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]`,children:i(`hero.headlineAccent`)}),` `,i(`hero.headlineEnd`)]}),(0,Z.jsx)(`p`,{className:`text-[15px] sm:text-lg md:text-xl text-[#FAF7F2]/90 sm:text-[#EBE4D8] font-normal sm:font-light leading-relaxed max-w-[34ch] sm:max-w-xl text-balance drop-shadow-[0_1px_8px_rgba(0,0,0,0.88)] sm:drop-shadow-sm`,children:i(`hero.subtitle`)}),(0,Z.jsxs)(`div`,{className:`w-full pt-2 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 sm:gap-4 sm:max-w-none`,children:[(0,Z.jsxs)(`button`,{type:`button`,onClick:m,className:`relative w-full sm:w-auto px-5 sm:px-8 py-3.5 sm:py-4 rounded-xl sm:rounded-full bg-gradient-to-r from-[#173322] via-[#22442E] to-[#173322] hover:from-[#8B2635] hover:via-[#A63242] hover:to-[#701D2A] text-[#FAF7F2] border-2 border-[#C68A36] hover:border-[#F3D78E] font-semibold text-[15px] sm:text-base shadow-[0_6px_22px_rgba(198,138,54,0.32)] sm:shadow-[0_0_24px_rgba(198,138,54,0.4)] hover:shadow-[0_0_36px_rgba(139,38,53,0.65)] sm:ring-4 sm:ring-[#C68A36]/25 sm:hover:ring-[#F3D78E]/50 transition-all duration-200 flex items-center justify-center gap-3 group cursor-pointer active:scale-[0.99] min-h-[52px]`,id:`hero-cta-encontrar-cha`,children:[(0,Z.jsx)(`div`,{className:`w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-[#C68A36]/25 flex items-center justify-center group-hover:bg-[#F3D78E]/30 transition-colors shrink-0`,children:(0,Z.jsx)(it,{className:`w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#F3D78E] group-hover:scale-110 transition-transform`})}),(0,Z.jsx)(`span`,{className:`tracking-wide font-semibold sm:font-medium`,children:i(`hero.findTea`)}),(0,Z.jsx)(k,{className:`w-4 h-4 text-[#DDD4C4] group-hover:text-[#F3D78E] group-hover:translate-x-1 transition-all shrink-0`})]}),(0,Z.jsxs)(`button`,{type:`button`,onClick:()=>{Q.light();try{window.dispatchEvent(new CustomEvent(`talcha_open_cotacao`,{detail:{line:`granel`}}))}catch{}},className:`group w-full sm:w-auto px-5 sm:px-6 py-3.5 sm:py-4 rounded-xl sm:rounded-full bg-[#8B2635] hover:bg-[#C68A36] text-[#FAF7F2] hover:text-[#1A1410] border border-[#C68A36]/85 hover:border-[#FAF7F2] backdrop-blur-md font-semibold text-sm sm:text-base shadow-sm transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] min-h-[48px]`,id:`hero-cta-montar-cotacao`,children:[(0,Z.jsxs)(`svg`,{viewBox:`0 0 24 24`,fill:`none`,stroke:`currentColor`,strokeWidth:2,strokeLinecap:`round`,strokeLinejoin:`round`,className:`w-4 h-4 text-[#F3D78E] group-hover:text-[#1A1410] transition-colors shrink-0`,children:[(0,Z.jsx)(`path`,{d:`M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z`}),(0,Z.jsx)(`path`,{d:`M3 6h18`}),(0,Z.jsx)(`path`,{d:`M16 10a4 4 0 0 1-8 0`})]}),(0,Z.jsx)(`span`,{children:a===`en`?`Build B2B Quote`:a===`es`?`Armar Cotización`:`Montar Cotação`})]}),(0,Z.jsxs)(`button`,{type:`button`,onClick:()=>{Q.light(),t()},className:`group w-full sm:w-auto px-5 sm:px-6 py-3.5 sm:py-4 rounded-xl sm:rounded-full bg-[#1E1B18]/75 sm:bg-black/45 hover:bg-[#FAF7F2] text-[#FAF7F2] hover:text-[#1A1410] border border-[#C68A36]/55 sm:border-white/30 hover:border-[#FAF7F2] backdrop-blur-md font-medium text-sm sm:text-base shadow-sm transition-all duration-200 flex items-center justify-center gap-2.5 cursor-pointer active:scale-[0.99] min-h-[48px]`,id:`hero-cta-explorar-talchapidia`,children:[(0,Z.jsx)(_e,{className:`w-4 h-4 text-[#F3D78E] group-hover:text-[#8B2635] transition-colors shrink-0`}),(0,Z.jsx)(`span`,{children:i(`hero.explore`)})]})]}),(0,Z.jsxs)(`div`,{className:`w-full pt-3 sm:pt-2 mt-1 sm:mt-0 border-t border-white/15 sm:border-t-0 grid grid-cols-3 sm:flex sm:flex-wrap items-start sm:items-center gap-2 sm:gap-x-3 gap-y-1 text-[11px] sm:text-sm text-[#DDD4C4]/90 sm:text-[#DDD4C4]/85`,children:[(0,Z.jsxs)(`span`,{className:`flex flex-col sm:flex-row sm:items-center sm:gap-1 leading-tight`,children:[(0,Z.jsx)(`strong`,{className:`text-sm text-[#FAF7F2] font-semibold tabular-nums`,children:`+500`}),` `,i(`hero.venues`)]}),(0,Z.jsx)(`span`,{"aria-hidden":`true`,className:`hidden sm:inline text-[#8E867B]`,children:`·`}),(0,Z.jsxs)(`span`,{className:`flex flex-col sm:flex-row sm:items-center sm:gap-1 leading-tight`,children:[(0,Z.jsx)(`strong`,{className:`text-sm text-[#FAF7F2] font-semibold`,children:`100%`}),` `,i(`hero.leaves`)]}),(0,Z.jsx)(`span`,{"aria-hidden":`true`,className:`hidden sm:inline text-[#8E867B]`,children:`·`}),(0,Z.jsxs)(`span`,{className:`flex flex-col sm:flex-row sm:items-center sm:gap-1 leading-tight`,children:[(0,Z.jsx)(`strong`,{className:`text-sm text-[#6FD47B] font-semibold tabular-nums`,children:`+750%`}),` `,i(`hero.margin`)]})]})]})})';
 
   const stripCssTokensSample = `
     className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14 border-t border-[#E5DACB] dark:border-[#2C241E]"
@@ -404,6 +406,8 @@ async function main() {
     dashboardAnalyticsResult,
     dashboardCalendarResult,
     dashboardOrdersResult,
+    dashboardWebhooksResult,
+    dashboardConversionResult,
   ] = await Promise.all([
     esbuild.build({
       entryPoints: [FLAVOR_MAP_TSX],
@@ -453,7 +457,17 @@ async function main() {
         '\n' +
         fs.readFileSync(path.resolve(__dirname, '../src/components/ProporcaoChasLucrativosChart.tsx'), 'utf8') +
         '\n' +
-        fs.readFileSync(path.resolve(__dirname, '../src/components/CalendarioSazonalBlendsDashboard.tsx'), 'utf8'),
+        fs.readFileSync(path.resolve(__dirname, '../src/components/CalendarioSazonalBlendsDashboard.tsx'), 'utf8') +
+        '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../src/components/ConversaoPedidoModal.tsx'), 'utf8') +
+        '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../src/components/SupplierWebhooksCard.tsx'), 'utf8') +
+        '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../src/components/LowStockAlertBanner.tsx'), 'utf8') +
+        '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../src/components/AutoRestockScheduleCard.tsx'), 'utf8') +
+        '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../src/components/QrTableMenuModal.tsx'), 'utf8'),
       '#talcha-dashboard-estabelecimento-scope',
       { includeAllTokens: true }
     ),
@@ -884,6 +898,28 @@ async function main() {
       target: ['es2020'],
       plugins: [vendorFirebaseBridge],
     }),
+    esbuild.build({
+      entryPoints: [DASHBOARD_WEBHOOKS_TS],
+      bundle: true,
+      write: false,
+      format: 'iife',
+      globalName: '__TalchaDashboardWebhooksMod',
+      minify: true,
+      jsx: 'automatic',
+      target: ['es2020'],
+      plugins: [vendorFirebaseBridge],
+    }),
+    esbuild.build({
+      entryPoints: [DASHBOARD_CONVERSION_TS],
+      bundle: true,
+      write: false,
+      format: 'iife',
+      globalName: '__TalchaDashboardConversionMod',
+      minify: true,
+      jsx: 'automatic',
+      target: ['es2020'],
+      plugins: [vendorFirebaseBridge],
+    }),
   ]);
 
   // Write heavy compiled modules to on-demand lazy chunks under /public/assets/chunks/
@@ -897,6 +933,8 @@ async function main() {
     ['dashboard-analytics', dashboardAnalyticsResult.outputFiles[0].text],
     ['dashboard-calendar', dashboardCalendarResult.outputFiles[0].text],
     ['dashboard-orders', dashboardOrdersResult.outputFiles[0].text],
+    ['dashboard-webhooks', dashboardWebhooksResult.outputFiles[0].text],
+    ['dashboard-conversion', dashboardConversionResult.outputFiles[0].text],
     ['ritual-3d', teaRitual3DResult.outputFiles[0].text],
     ['maps-explorer', talchaMapsResult.outputFiles[0].text],
     ['studio-ai', talchaStudioAIResult.outputFiles[0].text],
@@ -2492,6 +2530,7 @@ ${tourCuradoriaResult.outputFiles[0].text}
 ${faqInterativoGeminiResult.outputFiles[0].text}
 ${heroSteamResult.outputFiles[0].text}
 var HeroSteamOverlay=__TalchaHeroSteamMod.default||__TalchaHeroSteamMod;
+var HeroCssSteamParticles=__TalchaHeroSteamMod.HeroCssSteamParticles||(()=>null);
 var CalendarioSazonalCuradoriaBanner=talchaLazyComp('curadoria-calendario','__TalchaCuradoriaCalendarioMod',null,140,[TALCHA_DEP_FIREBASE]);
 var BlendPushPreferencesModal=talchaLazyComp('blend-push-prefs','__TalchaBlendPushPrefsMod',null,120,[TALCHA_DEP_FIREBASE]);
 var CotacaoB2BModal=talchaLazyComp('cotacao-b2b','__TalchaCotacaoB2BMod',null,220);

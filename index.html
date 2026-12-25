@@ -116,8 +116,8 @@
             });
             navigator.serviceWorker.addEventListener('controllerchange', function() {
               try {
-                if (!sessionStorage.getItem('talcha_sw_ctrl_v112_reloaded')) {
-                  sessionStorage.setItem('talcha_sw_ctrl_v112_reloaded', '1');
+                if (!sessionStorage.getItem('talcha_sw_ctrl_v120_reloaded')) {
+                  sessionStorage.setItem('talcha_sw_ctrl_v120_reloaded', '1');
                   window.location.reload();
                 }
               } catch (err) {}
@@ -126,13 +126,13 @@
           if ('caches' in window) {
             caches.keys().then(function(names) {
               var staleNames = names.filter(function(name) {
-                return name.indexOf('v112') === -1;
+                return name.indexOf('v120') === -1;
               });
               if (staleNames.length > 0) {
                 Promise.all(staleNames.map(function(name) { return caches.delete(name); }))
                   .then(function() {
-                    if (!sessionStorage.getItem('talcha_sw_v112_reloaded')) {
-                      sessionStorage.setItem('talcha_sw_v112_reloaded', '1');
+                    if (!sessionStorage.getItem('talcha_sw_v120_reloaded')) {
+                      sessionStorage.setItem('talcha_sw_v120_reloaded', '1');
                       window.location.reload();
                     }
                   });
@@ -142,11 +142,346 @@
         } catch (e) {}
       })();
     </script>
-    <script type="module" crossorigin src="/assets/index-B-h_qskT.js?v=112"></script>
+    <style id="talcha-button-hover-styles">
+      button:not(:disabled):not([aria-disabled="true"]),
+      [role="button"]:not([aria-disabled="true"]) {
+        transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease, box-shadow 180ms ease, filter 180ms ease, transform 140ms ease;
+      }
+      button:not(:disabled):not([aria-disabled="true"]):hover {
+        filter: brightness(0.94);
+      }
+      .dark button:not(:disabled):not([aria-disabled="true"]):hover {
+        filter: brightness(1.12);
+      }
+      #hero-cta-encontrar-cha:hover {
+        background-image: linear-gradient(90deg, #8B2635, #A63242, #701D2A) !important;
+        border-color: #F3D78E !important;
+        color: #FAF7F2 !important;
+        box-shadow: 0 0 36px rgba(139, 38, 53, 0.65) !important;
+        filter: none !important;
+      }
+      #hero-cta-montar-cotacao:hover {
+        background-color: #C68A36 !important;
+        border-color: #FAF7F2 !important;
+        color: #1A1410 !important;
+        filter: none !important;
+      }
+      #hero-cta-montar-cotacao:hover svg {
+        color: #1A1410 !important;
+      }
+      #hero-cta-explorar-talchapidia:hover {
+        background-color: #FAF7F2 !important;
+        border-color: #FAF7F2 !important;
+        color: #1A1410 !important;
+        filter: none !important;
+      }
+      #hero-cta-explorar-talchapidia:hover svg {
+        color: #8B2635 !important;
+      }
+      #header-cta-proposta:hover {
+        background-color: #C68A36 !important;
+        color: #1A1410 !important;
+        filter: none !important;
+      }
+      #header-search-btn:hover,
+      header button[aria-label*="menu"]:hover {
+        filter: none !important;
+      }
+    </style>
+    <style id="talcha-hero-steam-css">
+      .talcha-hero-steam-layer {
+        --steam-cup-x: 52.5%;
+        --steam-cup-y: 45.8%;
+        --steam-spout-x: 58.5%;
+        --steam-spout-y: 22.8%;
+        --steam-cup-w: 220px;
+        --steam-rise-h: 320px;
+        --steam-drift-dir: -1;
+        --steam-breeze: 0px;
+        position: absolute;
+        inset: 0;
+        z-index: 3;
+        pointer-events: none;
+        user-select: none;
+        overflow: hidden;
+        mix-blend-mode: screen;
+      }
+      .talcha-steam-svg-defs {
+        position: absolute;
+        width: 0;
+        height: 0;
+        overflow: hidden;
+        pointer-events: none;
+      }
+      .talcha-steam-emitter-cup {
+        position: absolute;
+        left: var(--steam-cup-x);
+        top: var(--steam-cup-y);
+        width: var(--steam-cup-w);
+        height: var(--steam-rise-h);
+        transform: translate(-50%, -94%);
+        pointer-events: none;
+      }
+      .talcha-steam-aura {
+        position: absolute;
+        left: 50%;
+        bottom: -8px;
+        width: 118%;
+        height: 54px;
+        transform: translateX(-50%);
+        border-radius: 9999px;
+        background: radial-gradient(
+          ellipse at 50% 60%,
+          rgba(255, 245, 218, 0.32) 0%,
+          rgba(246, 214, 158, 0.16) 46%,
+          rgba(246, 214, 158, 0) 78%
+        );
+        filter: blur(10px);
+        animation: talchaSteamAuraPulse 3.6s ease-in-out infinite;
+      }
+      .talcha-steam-warped-core {
+        position: absolute;
+        inset: 0;
+        filter: url(#talcha-steam-warp);
+        will-change: filter, transform;
+      }
+      .talcha-steam-plume {
+        position: absolute;
+        bottom: 0;
+        border-radius: 52% 48% 60% 40% / 64% 58% 42% 36%;
+        background: radial-gradient(
+          ellipse at 50% 68%,
+          rgba(255, 250, 238, 0.42) 0%,
+          rgba(248, 234, 206, 0.24) 38%,
+          rgba(232, 214, 184, 0.08) 68%,
+          rgba(232, 214, 184, 0) 100%
+        );
+        filter: blur(16px);
+        opacity: 0;
+        will-change: transform, opacity;
+      }
+      .talcha-steam-plume-1 {
+        left: 14%;
+        width: 56%;
+        height: 62%;
+        animation: talchaSteamRiseA 6.4s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+        animation-delay: -0.6s;
+      }
+      .talcha-steam-plume-2 {
+        left: 28%;
+        width: 62%;
+        height: 70%;
+        animation: talchaSteamRiseB 7.8s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+        animation-delay: -2.4s;
+      }
+      .talcha-steam-plume-3 {
+        left: 4%;
+        width: 52%;
+        height: 58%;
+        animation: talchaSteamRiseC 7.1s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+        animation-delay: -4.1s;
+      }
+      .talcha-steam-plume-4 {
+        left: 22%;
+        width: 66%;
+        height: 76%;
+        animation: talchaSteamRiseA 9.2s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+        animation-delay: -5.8s;
+      }
+      .talcha-steam-plume-5 {
+        left: 34%;
+        width: 48%;
+        height: 52%;
+        animation: talchaSteamRiseB 5.8s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+        animation-delay: -1.5s;
+      }
+      .talcha-steam-ribbon {
+        position: absolute;
+        bottom: 2px;
+        width: 26%;
+        height: 82%;
+        border-radius: 9999px;
+        background: linear-gradient(
+          to top,
+          rgba(255, 250, 238, 0) 0%,
+          rgba(255, 248, 228, 0.34) 22%,
+          rgba(250, 236, 206, 0.22) 55%,
+          rgba(244, 226, 194, 0) 100%
+        );
+        filter: blur(11px);
+        opacity: 0;
+        transform-origin: 50% 95%;
+        will-change: transform, opacity;
+      }
+      .talcha-steam-ribbon-1 {
+        left: 22%;
+        animation: talchaRibbonSwayA 5.8s ease-in-out infinite;
+        animation-delay: -0.9s;
+      }
+      .talcha-steam-ribbon-2 {
+        left: 44%;
+        width: 30%;
+        height: 92%;
+        animation: talchaRibbonSwayB 6.9s ease-in-out infinite;
+        animation-delay: -2.8s;
+      }
+      .talcha-steam-ribbon-3 {
+        left: 56%;
+        width: 22%;
+        height: 76%;
+        animation: talchaRibbonSwayA 6.3s ease-in-out infinite;
+        animation-delay: -4.2s;
+      }
+      .talcha-steam-particles {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+      .talcha-steam-particle {
+        position: absolute;
+        left: calc(var(--steam-cup-x) + var(--p-x) * 0.9);
+        top: var(--steam-cup-y);
+        width: var(--p-size);
+        height: var(--p-size);
+        margin-left: calc(var(--p-size) * -0.5);
+        margin-top: calc(var(--p-size) * -0.5);
+        border-radius: 50%;
+        background: radial-gradient(
+          circle at 42% 38%,
+          rgba(255, 252, 242, 0.92) 0%,
+          rgba(248, 232, 198, 0.45) 45%,
+          rgba(248, 232, 198, 0) 100%
+        );
+        filter: blur(var(--p-blur));
+        opacity: 0;
+        will-change: transform, opacity;
+        animation: talchaParticleRise var(--p-dur) ease-out infinite;
+        animation-delay: var(--p-delay);
+      }
+      .talcha-steam-particle.is-warm {
+        background: radial-gradient(
+          circle at 40% 35%,
+          rgba(255, 244, 206, 0.95) 0%,
+          rgba(246, 204, 128, 0.46) 44%,
+          rgba(246, 204, 128, 0) 100%
+        );
+      }
+      .talcha-steam-particle.is-spout {
+        left: calc(var(--steam-spout-x) + var(--p-x) * 0.4);
+        top: var(--steam-spout-y);
+      }
+      .talcha-hero-steam-layer[data-has-spout="false"] .talcha-steam-particle.is-spout {
+        display: none;
+      }
+      @keyframes talchaSteamAuraPulse {
+        0%, 100% { opacity: 0.72; transform: translateX(-50%) scale(0.96, 0.92); }
+        50% { opacity: 1; transform: translateX(-50%) scale(1.08, 1.12); }
+      }
+      @keyframes talchaSteamRiseA {
+        0% {
+          opacity: 0;
+          transform: translate3d(calc(var(--steam-breeze) * 0.08), 18%, 0) scale(0.68, 0.72) rotate(-6deg);
+        }
+        18% { opacity: 0.78; }
+        50% {
+          opacity: 0.56;
+          transform: translate3d(calc(var(--steam-drift-dir) * 26px + var(--steam-breeze) * 0.55), -34%, 0) scale(1.18, 1.15) rotate(12deg);
+        }
+        100% {
+          opacity: 0;
+          transform: translate3d(calc(var(--steam-drift-dir) * -18px + var(--steam-breeze) * 1.15), -98%, 0) scale(1.62, 1.38) rotate(-14deg);
+        }
+      }
+      @keyframes talchaSteamRiseB {
+        0% {
+          opacity: 0;
+          transform: translate3d(calc(var(--steam-breeze) * 0.08), 14%, 0) scale(0.62, 0.76) rotate(8deg);
+        }
+        20% { opacity: 0.84; }
+        56% {
+          opacity: 0.52;
+          transform: translate3d(calc(var(--steam-drift-dir) * -32px + var(--steam-breeze) * 0.65), -42%, 0) scale(1.24, 1.22) rotate(-11deg);
+        }
+        100% {
+          opacity: 0;
+          transform: translate3d(calc(var(--steam-drift-dir) * 34px + var(--steam-breeze) * 1.25), -108%, 0) scale(1.74, 1.44) rotate(16deg);
+        }
+      }
+      @keyframes talchaSteamRiseC {
+        0% {
+          opacity: 0;
+          transform: translate3d(calc(var(--steam-breeze) * 0.06), 16%, 0) scale(0.72, 0.68) rotate(-4deg);
+        }
+        22% { opacity: 0.68; }
+        52% {
+          opacity: 0.44;
+          transform: translate3d(calc(var(--steam-drift-dir) * 20px + var(--steam-breeze) * 0.48), -36%, 0) scale(1.12, 1.18) rotate(9deg);
+        }
+        100% {
+          opacity: 0;
+          transform: translate3d(calc(var(--steam-drift-dir) * 44px + var(--steam-breeze) * 1.0), -96%, 0) scale(1.56, 1.32) rotate(-10deg);
+        }
+      }
+      @keyframes talchaRibbonSwayA {
+        0% {
+          opacity: 0;
+          transform: translate3d(0, 12px, 0) scaleX(0.75) skewX(-6deg);
+        }
+        20% { opacity: 0.75; }
+        50% {
+          opacity: 0.55;
+          transform: translate3d(calc(var(--steam-drift-dir) * 22px + var(--steam-breeze) * 0.65), -38px, 0) scaleX(1.18) skewX(11deg);
+        }
+        82% { opacity: 0.24; }
+        100% {
+          opacity: 0;
+          transform: translate3d(calc(var(--steam-drift-dir) * -12px + var(--steam-breeze) * 1.1), -92px, 0) scaleX(1.55) skewX(-9deg);
+        }
+      }
+      @keyframes talchaRibbonSwayB {
+        0% {
+          opacity: 0;
+          transform: translate3d(0, 14px, 0) scaleX(0.82) skewX(8deg);
+        }
+        24% { opacity: 0.82; }
+        54% {
+          opacity: 0.52;
+          transform: translate3d(calc(var(--steam-drift-dir) * -28px + var(--steam-breeze) * 0.75), -44px, 0) scaleX(1.25) skewX(-12deg);
+        }
+        100% {
+          opacity: 0;
+          transform: translate3d(calc(var(--steam-drift-dir) * 30px + var(--steam-breeze) * 1.2), -104px, 0) scaleX(1.68) skewX(10deg);
+        }
+      }
+      @keyframes talchaParticleRise {
+        0% {
+          opacity: 0;
+          transform: translate3d(0, 8px, 0) scale(0.55);
+        }
+        16% { opacity: var(--p-opacity); }
+        52% {
+          opacity: calc(var(--p-opacity) * 0.78);
+          transform: translate3d(
+            calc(var(--p-drift) * 0.75 + var(--steam-drift-dir) * 18px + var(--steam-breeze) * 0.55),
+            calc(var(--p-rise) * -0.52),
+            0
+          ) scale(1.15);
+        }
+        100% {
+          opacity: 0;
+          transform: translate3d(
+            calc(var(--p-drift) * -0.45 + var(--steam-drift-dir) * 32px + var(--steam-breeze) * 1.15),
+            calc(var(--p-rise) * -1),
+            0
+          ) scale(1.75);
+        }
+      }
+    </style>
+    <script type="module" crossorigin src="/assets/index-B-h_qskT.js?v=119"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-xYMwszd6.css?v=87">
-    <link rel="stylesheet" href="/assets/chunks/talcha-core.css?v=112">
-    <link rel="stylesheet" href="/assets/chunks/talcha-lazy.css?v=112" media="print" onload="this.media='all'">
-    <noscript><link rel="stylesheet" href="/assets/chunks/talcha-lazy.css?v=112"></noscript>
+    <link rel="stylesheet" href="/assets/chunks/talcha-core.css?v=119">
+    <link rel="stylesheet" href="/assets/chunks/talcha-lazy.css?v=114" media="print" onload="this.media='all'">
+    <noscript><link rel="stylesheet" href="/assets/chunks/talcha-lazy.css?v=114"></noscript>
   </head>
   <body class="bg-[#FAF7F2] dark:bg-[#111A15] text-[#1E1B18] dark:text-[#FAF7F2] antialiased selection:bg-[#EBE4D8] dark:selection:bg-[#3D523B]/60 selection:text-[#173322] dark:selection:text-[#FAF7F2] transition-colors duration-200">
     <div id="root"></div>

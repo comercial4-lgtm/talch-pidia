@@ -38,6 +38,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { dispatchSupplierWebhookEvent } from '../services/supplierWebhooksService';
 import {
   buildPropostaShareUrl,
   copyPropostaShareUrl,
@@ -1057,6 +1058,28 @@ export default function PropostasB2BHub({
 
       await fb.updateDoc(ref, payload);
       haptics?.success?.();
+      if (nextStatus === 'aprovada' || nextStatus === 'ajustes_solicitados') {
+        dispatchSupplierWebhookEvent({
+          event: nextStatus === 'aprovada' ? 'proposal_approved' : 'revision_requested',
+          proposal: {
+            id: prop.id,
+            codigo: prop.codigo,
+            titulo: prop.titulo,
+            estabelecimento: prop.estabelecimento,
+            segmento: prop.segmento,
+            valorMensalEstimado: prop.valorMensalEstimado,
+            margemBrutaPct: prop.margemBrutaPct,
+            xicarasDia: prop.xicarasDia,
+            blends: prop.blends,
+            aprovadoPorNome: nome || undefined,
+            aprovadoPorCargo: cargo || undefined,
+            numeroPedidoCompra: po || undefined,
+            orderNumber: createdOrderMeta?.orderNumber,
+            decisaoEm: payload.decisaoEm,
+            decisaoNota: nota || undefined,
+          },
+        }).catch(() => {});
+      }
       const labels: Record<PropostaB2BStatus, string> = {
         aprovada: createdOrderMeta
           ? localize(
@@ -1369,6 +1392,28 @@ export default function PropostasB2BHub({
 
       await fb.updateDoc(ref, payload);
       haptics?.success?.();
+      if (shared.status === 'aprovada' || shared.status === 'ajustes_solicitados') {
+        dispatchSupplierWebhookEvent({
+          event: shared.status === 'aprovada' ? 'proposal_approved' : 'revision_requested',
+          proposal: {
+            id: prop.id,
+            codigo: prop.codigo,
+            titulo: prop.titulo,
+            estabelecimento: prop.estabelecimento,
+            segmento: prop.segmento,
+            valorMensalEstimado: prop.valorMensalEstimado,
+            margemBrutaPct: prop.margemBrutaPct,
+            xicarasDia: prop.xicarasDia,
+            blends: prop.blends,
+            aprovadoPorNome: shared.aprovadoPorNome || undefined,
+            aprovadoPorCargo: shared.aprovadoPorCargo || undefined,
+            numeroPedidoCompra: shared.numeroPedidoCompra || undefined,
+            orderNumber: createdOrderMeta?.orderNumber,
+            decisaoEm: payload.decisaoEm,
+            decisaoNota: shared.decisaoNota || undefined,
+          },
+        }).catch(() => {});
+      }
       showToast(
         'success',
         createdOrderMeta

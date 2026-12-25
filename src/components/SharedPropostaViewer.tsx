@@ -13,6 +13,7 @@ import {
   type SharedPropostaSnapshot,
   type SharedPropostaStatus,
 } from '../utils/sharedPropostaService';
+import { dispatchSharedProposalWebhook } from '../services/supplierWebhooksService';
 
 if (typeof globalThis !== 'undefined') {
   (globalThis as any).__TALCHA_SHARED_PROPOSTA__ = {
@@ -362,6 +363,10 @@ export default function SharedPropostaViewer({ shareId, onClose }: SharedPropost
       if (!res.ok) {
         setFeedback({ type: 'error', text: res.error || 'Erro ao registrar decisão.' });
         return;
+      }
+
+      if (nextStatus === 'aprovada' || nextStatus === 'ajustes_solicitados') {
+        dispatchSharedProposalWebhook(shareId).catch(() => {});
       }
 
       setProposta((prev) =>

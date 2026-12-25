@@ -525,7 +525,7 @@ export default function TalchaInteractiveHeader({
                     className={`relative px-3 py-2 text-[13px] font-medium transition-colors min-h-[38px] flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B2635] ${
                       active
                         ? 'text-[#8B2635] dark:text-[#F3D78E] font-semibold bg-[#8B2635]/[0.06] dark:bg-[#F3D78E]/10'
-                        : 'text-[#4F4840] dark:text-[#C4BCB1] hover:text-[#1E1B18] dark:hover:text-white hover:bg-black/[0.03] dark:hover:bg-white/[0.04]'
+                        : 'text-[#4F4840] dark:text-[#C4BCB1] hover:text-[#8B2635] dark:hover:text-[#F3D78E] hover:bg-[#F3E9DB] dark:hover:bg-[#2A221B]'
                     }`}
                   >
                     <span className="whitespace-nowrap">{item.shortLabel}</span>
@@ -564,7 +564,7 @@ export default function TalchaInteractiveHeader({
                   className={`relative px-3 py-2 text-[13px] font-medium transition-colors min-h-[38px] flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B2635] ${
                     isMoreActive || moreOpen
                       ? 'text-[#8B2635] dark:text-[#F3D78E] font-semibold bg-[#8B2635]/[0.06] dark:bg-[#F3D78E]/10'
-                      : 'text-[#4F4840] dark:text-[#C4BCB1] hover:text-[#1E1B18] dark:hover:text-white hover:bg-black/[0.03] dark:hover:bg-white/[0.04]'
+                      : 'text-[#4F4840] dark:text-[#C4BCB1] hover:text-[#8B2635] dark:hover:text-[#F3D78E] hover:bg-[#F3E9DB] dark:hover:bg-[#2A221B]'
                   }`}
                 >
                   <span className="whitespace-nowrap">{localize('Mais', 'More', 'Más')}</span>
@@ -693,11 +693,11 @@ export default function TalchaInteractiveHeader({
                   setMoreOpen(false);
                   setPrefsOpen(false);
                 }}
-                className="flex items-center justify-center w-9 h-9 rounded-lg border border-[#DDD5C7] dark:border-[#38322A] bg-white/85 dark:bg-[#1F1C18] text-[#4A453E] dark:text-[#D4CCC0] hover:border-[#C68A36] hover:text-[#1E1B18] dark:hover:text-white transition-colors cursor-pointer shrink-0"
+                className="flex items-center justify-center w-9 h-9 rounded-lg border border-[#DDD5C7] dark:border-[#38322A] bg-white/85 dark:bg-[#1F1C18] text-[#4A453E] dark:text-[#D4CCC0] hover:bg-[#8B2635] hover:border-[#8B2635] hover:text-white dark:hover:bg-[#C68A36] dark:hover:border-[#C68A36] dark:hover:text-[#1A1410] transition-colors duration-200 cursor-pointer shrink-0 group"
                 title={localize('Buscar blends e ferramentas (⌘K)', 'Search blends & tools (⌘K)', 'Buscar blends y herramientas (⌘K)')}
                 aria-label={localize('Buscar blends e ferramentas', 'Search blends and tools', 'Buscar blends y herramientas')}
               >
-                <Search className="w-4 h-4 text-[#8B2635] dark:text-[#F3D78E]" />
+                <Search className="w-4 h-4 text-[#8B2635] dark:text-[#F3D78E] group-hover:text-white dark:group-hover:text-[#1A1410] transition-colors" />
               </button>
 
               {/* 2. Unified Preferences Popover (Language + Theme + Alerts + Partnership Tier) */}
@@ -716,7 +716,7 @@ export default function TalchaInteractiveHeader({
                   className={`relative flex items-center justify-center w-9 h-9 rounded-lg border transition-colors cursor-pointer shrink-0 ${
                     prefsOpen
                       ? 'border-[#8B2635] bg-[#8B2635]/8 text-[#8B2635] dark:text-[#F3D78E]'
-                      : 'border-[#DDD5C7] dark:border-[#38322A] bg-white/85 dark:bg-[#1F1C18] text-[#4A453E] dark:text-[#D4CCC0] hover:border-[#C68A36]'
+                      : 'border-[#DDD5C7] dark:border-[#38322A] bg-white/85 dark:bg-[#1F1C18] text-[#4A453E] dark:text-[#D4CCC0] hover:bg-[#F3E9DB] hover:border-[#C68A36] hover:text-[#8B2635] dark:hover:bg-[#2C241C] dark:hover:text-[#F3D78E]'
                   }`}
                 >
                   <SlidersHorizontal className="w-4 h-4" />
@@ -867,8 +867,8 @@ export default function TalchaInteractiveHeader({
                 id="header-auth-btn"
                 className={`hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-colors shrink-0 text-xs font-medium min-h-[36px] cursor-pointer whitespace-nowrap ${
                   user
-                    ? 'border-[#2E6B34]/40 bg-[#EAF3EA] dark:bg-[#1A2D1C] text-[#2E6B34] dark:text-[#6FD47B]'
-                    : 'border-[#DDD5C7] dark:border-[#38322A] bg-white/85 dark:bg-[#1F1C18] text-[#4A453E] dark:text-[#D4CCC0] hover:border-[#C68A36] hover:text-[#1E1B18] dark:hover:text-white'
+                    ? 'border-[#2E6B34]/40 bg-[#EAF3EA] dark:bg-[#1A2D1C] text-[#2E6B34] dark:text-[#6FD47B] hover:bg-[#2E6B34] hover:text-white dark:hover:bg-[#2E6B34] dark:hover:text-white'
+                    : 'border-[#DDD5C7] dark:border-[#38322A] bg-white/85 dark:bg-[#1F1C18] text-[#4A453E] dark:text-[#D4CCC0] hover:bg-[#F3E9DB] hover:border-[#C68A36] hover:text-[#8B2635] dark:hover:bg-[#2C241C] dark:hover:text-[#F3D78E]'
                 }`}
                 title={user ? `${user.email}` : localize('Entrar', 'Sign In', 'Entrar')}
               >
@@ -883,7 +883,7 @@ export default function TalchaInteractiveHeader({
                 type="button"
                 onClick={handleNewProposal}
                 id="header-cta-proposta"
-                className="hidden lg:inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold tracking-wide text-white bg-[#8B2635] hover:bg-[#701D2A] rounded-lg shadow-xs transition-all whitespace-nowrap shrink-0 min-h-[36px] cursor-pointer active:scale-[0.98]"
+                className="hidden lg:inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold tracking-wide text-white bg-[#8B2635] hover:bg-[#C68A36] hover:text-[#1A1410] rounded-lg shadow-xs transition-all duration-200 whitespace-nowrap shrink-0 min-h-[36px] cursor-pointer active:scale-[0.98]"
               >
                 <Plus className="w-3.5 h-3.5 shrink-0" />
                 <span>{localize('Nova Proposta', 'New Proposal', 'Nueva Propuesta')}</span>
@@ -896,7 +896,7 @@ export default function TalchaInteractiveHeader({
                   playFeedback();
                   setMobileMenuOpen((prev) => !prev);
                 }}
-                className="lg:hidden min-w-[40px] min-h-[40px] p-2 rounded-lg border border-[#DDD5C7] dark:border-[#38322A] bg-white dark:bg-[#221E1A] text-[#1E1B18] dark:text-[#FAF8F5] hover:bg-[#F3ECE1] dark:hover:bg-[#2C2722] transition-colors flex items-center justify-center shrink-0 cursor-pointer"
+                className="lg:hidden min-w-[40px] min-h-[40px] p-2 rounded-lg border border-[#DDD5C7] dark:border-[#38322A] bg-white dark:bg-[#221E1A] text-[#1E1B18] dark:text-[#FAF8F5] hover:bg-[#8B2635] hover:border-[#8B2635] hover:text-white dark:hover:bg-[#C68A36] dark:hover:border-[#C68A36] dark:hover:text-[#1A1410] transition-colors duration-200 flex items-center justify-center shrink-0 cursor-pointer"
                 aria-label={mobileMenuOpen ? localize('Fechar menu', 'Close menu', 'Cerrar menú') : localize('Abrir menu', 'Open menu', 'Abrir menú')}
                 aria-expanded={mobileMenuOpen}
               >

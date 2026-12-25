@@ -117,6 +117,7 @@ export interface HistoricoPedidosDashboardProps {
   onClearExternalSearch?: () => void;
   onStatusFeedback?: (type: 'success' | 'error', message: string) => void;
   onOpenLeadModal?: (interestType?: string, recommendedTeaName?: string) => void;
+  onOpenConversionModal?: () => void;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -581,6 +582,7 @@ export default function HistoricoPedidosDashboard({
   onMatchedCountChange,
   onClearExternalSearch,
   onStatusFeedback,
+  onOpenConversionModal,
 }: HistoricoPedidosDashboardProps) {
   const localize = useCallback(
     (pt: string, en?: string, es?: string) => {
@@ -1113,6 +1115,24 @@ export default function HistoricoPedidosDashboard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenConversionModal && (
+            <button
+              type="button"
+              id="btn-converter-proposta-historico"
+              onClick={onOpenConversionModal}
+              className="px-3.5 py-2 rounded-xl border border-[#8B2635]/35 bg-[#8B2635]/6 hover:bg-[#8B2635]/12 text-xs font-semibold text-[#8B2635] dark:text-[#F099A5] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <PackageCheck className="w-3.5 h-3.5" />
+              <span>
+                {localize(
+                  'Converter Proposta',
+                  'Convert Proposal',
+                  'Convertir Propuesta'
+                )}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => loadOrders()}

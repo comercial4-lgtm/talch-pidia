@@ -2,6 +2,8 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import dns from 'dns/promises';
+import net from 'net';
 import dotenv from 'dotenv';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
@@ -71,6 +73,59 @@ const ai = process.env.GEMINI_API_KEY
       },
     })
   : null;
+
+// Lightweight API health check (no secrets, keys, or PII exposed)
+app.get('/api/health', (_req, res) => {
+  const catalogPaths = [
+    path.resolve(process.cwd(), 'data', 'catalog.json'),
+    path.resolve(process.cwd(), 'public', 'data', 'catalog.json'),
+  ];
+  const catalogReady = catalogPaths.some((p) => {
+    try {
+      return fs.existsSync(p) && fs.statSync(p).size > 2;
+    } catch {
+      return false;
+    }
+  });
+
+  let dataDirWritable = false;
+  try {
+    fs.accessSync(DATA_DIR, fs.constants.R_OK | fs.constants.W_OK);
+    dataDirWritable = true;
+  } catch {
+    dataDirWritable = false;
+  }
+
+  let firestoreConfigured = false;
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+      firestoreConfigured = Boolean(parsed?.projectId && parsed?.firestoreDatabaseId);
+    }
+  } catch {
+    firestoreConfigured = false;
+  }
+
+  const webhookCryptoReady = typeof crypto.createHmac === 'function' && typeof crypto.randomBytes === 'function';
+  const aiConfigured = Boolean(ai);
+  const healthy = dataDirWritable && firestoreConfigured;
+
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(healthy ? 200 : 503).json({
+    status: healthy ? 'ok' : 'degraded',
+    uptimeSeconds: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString(),
+    checks: {
+      server: true,
+      dataDirWritable,
+      catalogReady,
+      firestoreConfigured,
+      webhookCryptoReady,
+      aiConfigured,
+    },
+  });
+});
 
 // CSRF & Session Endpoints
 app.get('/api/csrf-token', (req, res) => {
@@ -591,6 +646,1055 @@ app.post('/api/notifications/seasonal-reminders', (req, res) => {
   });
 
   return res.json({ success: true, reminder: record });
+});
+
+// =============================================================================
+// Real-Time Supplier Webhooks (Proposal Approval & Order Conversion Alerts)
+// =============================================================================
+const SUPPLIER_WEBHOOKS_FILE = path.join(DATA_DIR, 'supplier_webhooks.json');
+const WEBHOOK_DELIVERIES_FILE = path.join(DATA_DIR, 'webhook_deliveries.json');
+const ADMIN_EMAIL = 'comercial4@talcha.com.br';
+const ALLOWED_WEBHOOK_EVENTS = ['proposal_approved', 'order_converted', 'revision_requested'] as const;
+type SupplierWebhookEvent = (typeof ALLOWED_WEBHOOK_EVENTS)[number];
+type WebhookDeliveryEvent = SupplierWebhookEvent | 'test_ping';
+
+// Ephemeral master signing key fallback keeps raw per-webhook secrets off disk.
+// Set SUPPLIER_WEBHOOK_SECRET in Secrets/env for deterministic signatures across restarts.
+const MASTER_WEBHOOK_SIGNING_KEY =
+  (process.env.SUPPLIER_WEBHOOK_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+
+interface EncryptedSecretEnvelope {
+  iv: string;
+  tag: string;
+  data: string;
+}
+
+interface StoredSupplierWebhook {
+  id: string;
+  uid: string;
+  ownerId: string;
+  isGlobalAdmin?: boolean;
+  supplierName: string;
+  endpointUrl: string;
+  events: SupplierWebhookEvent[];
+  enabled: boolean;
+  secretVersion: number;
+  secretSource?: 'auto' | 'custom';
+  secretHint: string;
+  encryptedSecret?: EncryptedSecretEnvelope;
+  description?: string;
+  lastTriggeredAt?: string;
+  lastStatusCode?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface StoredWebhookDelivery {
+  id: string;
+  uid: string;
+  ownerId: string;
+  webhookId: string;
+  supplierName: string;
+  event: WebhookDeliveryEvent;
+  proposalId: string;
+  proposalCodigo: string;
+  orderNumber?: string;
+  status: 'delivered' | 'failed' | 'skipped';
+  httpStatus: number;
+  latencyMs: number;
+  attemptNumber?: number;
+  retryOfDeliveryId?: string;
+  signaturePreview?: string;
+  payloadSnapshot?: string;
+  responseSnippet?: string;
+  errorMessage?: string;
+  createdAt: string;
+}
+
+function loadFirebaseRuntimeConfig(): { projectId: string; apiKey: string; firestoreDatabaseId: string } {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    return {
+      projectId: String(raw?.projectId || ''),
+      apiKey: String(raw?.apiKey || ''),
+      firestoreDatabaseId: String(raw?.firestoreDatabaseId || '(default)'),
+    };
+  } catch {
+    return { projectId: '', apiKey: '', firestoreDatabaseId: '(default)' };
+  }
+}
+
+function deriveWebhookSecret(webhookId: string, secretVersion: number): string {
+  return crypto
+    .createHmac('sha256', MASTER_WEBHOOK_SIGNING_KEY)
+    .update(`talcha-wh:${webhookId}:v${secretVersion}`)
+    .digest('hex');
+}
+
+function getWebhookEncryptionKey(): Buffer {
+  return crypto.createHash('sha256').update(`talcha-wh-aes:${MASTER_WEBHOOK_SIGNING_KEY}`).digest();
+}
+
+function encryptWebhookSecret(plain: string): EncryptedSecretEnvelope {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getWebhookEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    data: encrypted.toString('base64'),
+  };
+}
+
+function decryptWebhookSecret(env?: EncryptedSecretEnvelope): string | null {
+  if (!env || !env.iv || !env.tag || !env.data) return null;
+  try {
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      getWebhookEncryptionKey(),
+      Buffer.from(env.iv, 'base64')
+    );
+    decipher.setAuthTag(Buffer.from(env.tag, 'base64'));
+    const plain = Buffer.concat([
+      decipher.update(Buffer.from(env.data, 'base64')),
+      decipher.final(),
+    ]);
+    return plain.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+function resolveWebhookSigningSecret(wh: StoredSupplierWebhook): string | null {
+  if (wh.secretSource === 'custom') {
+    return decryptWebhookSecret(wh.encryptedSecret);
+  }
+  return deriveWebhookSecret(wh.id, wh.secretVersion || 1);
+}
+
+function sanitizeCustomSecretToken(raw: unknown): { ok: true; token: string } | { ok: false; error: string } {
+  const cleaned = String(raw ?? '')
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .trim();
+  if (cleaned.length < 16 || cleaned.length > 256) {
+    return { ok: false, error: 'O token secreto personalizado deve ter entre 16 e 256 caracteres.' };
+  }
+  if (/\s/.test(cleaned)) {
+    return { ok: false, error: 'O token secreto não deve conter espaços.' };
+  }
+  return { ok: true, token: cleaned };
+}
+
+function maskSecretHint(secret: string): string {
+  return `••••${secret.slice(-4)}`;
+}
+
+function sanitizeSafeId(raw: unknown, fallback = ''): string {
+  const s = String(raw ?? '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
+  return /^[a-zA-Z0-9_-]+$/.test(s) ? s : fallback;
+}
+
+function sanitizeWebhookText(raw: unknown, maxLen: number): string {
+  return String(raw ?? '')
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function isPrivateOrBlockedIp(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase();
+  if (normalized.startsWith('::ffff:')) {
+    return isPrivateOrBlockedIp(normalized.slice(7));
+  }
+  const family = net.isIP(normalized);
+  if (family === 4) {
+    const parts = normalized.split('.').map((p) => Number(p));
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (family === 6) {
+    if (normalized === '::1' || normalized === '::') return true;
+    if (normalized.startsWith('fe80:') || normalized.startsWith('fc') || normalized.startsWith('fd') || normalized.startsWith('ff')) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+async function assertSafeWebhookUrl(rawUrl: string): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+  const trimmed = String(rawUrl || '').trim();
+  if (trimmed.length < 10 || trimmed.length > 500) {
+    return { ok: false, error: 'Informe uma URL HTTPS válida (entre 10 e 500 caracteres).' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: 'Formato de URL inválido. Utilize https://seu-endpoint.com/webhook.' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Por segurança, apenas endpoints HTTPS são permitidos.' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'Não inclua usuário ou senha diretamente na URL do webhook.' };
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata'
+  ) {
+    return { ok: false, error: 'Endereços locais ou internos não são permitidos como destino de webhook.' };
+  }
+  if (net.isIP(host)) {
+    if (isPrivateOrBlockedIp(host)) {
+      return { ok: false, error: 'Endereços IP privados, loopback ou reservados não são permitidos.' };
+    }
+    return { ok: true, url: parsed.toString() };
+  }
+  try {
+    const resolved = await dns.lookup(host, { all: true });
+    if (!Array.isArray(resolved) || resolved.length === 0) {
+      return { ok: false, error: 'Não foi possível resolver o domínio informado.' };
+    }
+    for (const entry of resolved) {
+      if (isPrivateOrBlockedIp(entry.address)) {
+        return { ok: false, error: 'O domínio resolve para um endereço interno ou reservado não permitido.' };
+      }
+    }
+  } catch {
+    return { ok: false, error: 'Não foi possível validar o domínio do webhook. Verifique o endereço.' };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
+interface VerifiedCaller {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  isAdmin: boolean;
+}
+
+async function verifyFirebaseBearer(req: express.Request): Promise<{ ok: true; caller: VerifiedCaller } | { ok: false; status: number; error: string }> {
+  const authHeader = String(req.headers.authorization || '');
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) {
+    return { ok: false, status: 401, error: 'Autenticação necessária. Faça login novamente.' };
+  }
+  const cfg = loadFirebaseRuntimeConfig();
+  if (!cfg.apiKey) {
+    return { ok: false, status: 500, error: 'Configuração Firebase indisponível no servidor.' };
+  }
+  try {
+    const lookupRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: token }),
+        signal: AbortSignal.timeout(5000),
+      }
+    );
+    if (!lookupRes.ok) {
+      return { ok: false, status: 401, error: 'Sessão expirada ou inválida. Faça login novamente.' };
+    }
+    const data = await lookupRes.json();
+    const u = data?.users?.[0];
+    if (!u?.localId) {
+      return { ok: false, status: 401, error: 'Token de usuário inválido.' };
+    }
+    const email = String(u.email || '').trim().toLowerCase();
+    const emailVerified = Boolean(u.emailVerified);
+    if (!emailVerified) {
+      return { ok: false, status: 403, error: 'Verifique seu e-mail antes de gerenciar webhooks B2B.' };
+    }
+    return {
+      ok: true,
+      caller: {
+        uid: sanitizeSafeId(u.localId),
+        email,
+        emailVerified,
+        isAdmin: email === ADMIN_EMAIL,
+      },
+    };
+  } catch {
+    return { ok: false, status: 503, error: 'Falha ao validar sessão com o Firebase Auth.' };
+  }
+}
+
+function toPublicWebhook(wh: StoredSupplierWebhook) {
+  return {
+    id: wh.id,
+    uid: wh.uid,
+    ownerId: wh.ownerId,
+    supplierName: wh.supplierName,
+    endpointUrl: wh.endpointUrl,
+    events: wh.events,
+    enabled: wh.enabled,
+    secretHint: wh.secretHint,
+    secretSource: wh.secretSource || 'auto',
+    description: wh.description || '',
+    lastTriggeredAt: wh.lastTriggeredAt || null,
+    lastStatusCode: typeof wh.lastStatusCode === 'number' ? wh.lastStatusCode : null,
+    createdAt: wh.createdAt,
+    updatedAt: wh.updatedAt,
+  };
+}
+
+async function deliverSingleWebhook(
+  wh: StoredSupplierWebhook,
+  event: WebhookDeliveryEvent,
+  proposal: {
+    id: string;
+    codigo: string;
+    titulo: string;
+    estabelecimento: string;
+    segmento?: string;
+    valorMensalEstimado?: number;
+    margemBrutaPct?: number;
+    xicarasDia?: number;
+    blends?: string[];
+    aprovadoPorNome?: string;
+    aprovadoPorCargo?: string;
+    numeroPedidoCompra?: string;
+    orderNumber?: string;
+    decisaoEm?: string;
+    decisaoNota?: string;
+  },
+  ownerUid: string,
+  retryMeta?: { attemptNumber?: number; retryOfDeliveryId?: string }
+): Promise<StoredWebhookDelivery> {
+  const deliveryId = `del_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const timestampIso = new Date().toISOString();
+  const attemptNumber = Math.max(1, Math.min(20, Math.round(retryMeta?.attemptNumber || 1)));
+  const retryOfDeliveryId = retryMeta?.retryOfDeliveryId
+    ? sanitizeSafeId(retryMeta.retryOfDeliveryId)
+    : undefined;
+
+  const bodyObj = {
+    deliveryId,
+    event,
+    timestamp: timestampIso,
+    source: 'talchapidia-b2b',
+    attempt: attemptNumber,
+    proposal: {
+      id: proposal.id,
+      codigo: proposal.codigo,
+      titulo: proposal.titulo,
+      estabelecimento: proposal.estabelecimento,
+      segmento: proposal.segmento || 'Restaurante',
+      valorMensalEstimado: Number(proposal.valorMensalEstimado || 0),
+      margemBrutaPct: Number(proposal.margemBrutaPct || 0),
+      xicarasDia: Number(proposal.xicarasDia || 0),
+      blends: Array.isArray(proposal.blends) ? proposal.blends.slice(0, 20) : [],
+      aprovadoPorNome: proposal.aprovadoPorNome || undefined,
+      aprovadoPorCargo: proposal.aprovadoPorCargo || undefined,
+      numeroPedidoCompra: proposal.numeroPedidoCompra || undefined,
+      orderNumber: proposal.orderNumber || undefined,
+      decisaoEm: proposal.decisaoEm || timestampIso,
+      decisaoNota: proposal.decisaoNota || undefined,
+    },
+  };
+  const rawBody = JSON.stringify(bodyObj);
+  const payloadSnapshot = rawBody.slice(0, 4096);
+
+  const safeCheck = await assertSafeWebhookUrl(wh.endpointUrl);
+  if (!safeCheck.ok) {
+    return {
+      id: deliveryId,
+      uid: ownerUid,
+      ownerId: ownerUid,
+      webhookId: wh.id,
+      supplierName: wh.supplierName,
+      event,
+      proposalId: sanitizeSafeId(proposal.id, 'ping_test'),
+      proposalCodigo: sanitizeWebhookText(proposal.codigo, 40) || 'PROP',
+      ...(proposal.orderNumber ? { orderNumber: sanitizeWebhookText(proposal.orderNumber, 40) } : {}),
+      status: 'failed',
+      httpStatus: 0,
+      latencyMs: 0,
+      attemptNumber,
+      ...(retryOfDeliveryId ? { retryOfDeliveryId } : {}),
+      payloadSnapshot,
+      errorMessage: sanitizeWebhookText(safeCheck.error, 240),
+      createdAt: timestampIso,
+    };
+  }
+
+  const secret = resolveWebhookSigningSecret(wh);
+  if (!secret) {
+    return {
+      id: deliveryId,
+      uid: ownerUid,
+      ownerId: ownerUid,
+      webhookId: wh.id,
+      supplierName: wh.supplierName,
+      event,
+      proposalId: sanitizeSafeId(proposal.id, 'ping_test'),
+      proposalCodigo: sanitizeWebhookText(proposal.codigo, 40) || 'PROP',
+      ...(proposal.orderNumber ? { orderNumber: sanitizeWebhookText(proposal.orderNumber, 40) } : {}),
+      status: 'failed',
+      httpStatus: 0,
+      latencyMs: 0,
+      attemptNumber,
+      ...(retryOfDeliveryId ? { retryOfDeliveryId } : {}),
+      payloadSnapshot,
+      errorMessage: 'Token secreto indisponível após reinício. Atualize ou rotacione o token deste webhook.',
+      createdAt: timestampIso,
+    };
+  }
+
+  const signature = crypto
+    .createHmac('sha256', secret)
+    .update(`${timestampIso}.${rawBody}`)
+    .digest('hex');
+  const signaturePreview = `sha256=••••${signature.slice(-8)}`;
+
+  const start = Date.now();
+  let httpStatus = 0;
+  let status: 'delivered' | 'failed' = 'failed';
+  let errorMessage: string | undefined;
+  let responseSnippet: string | undefined;
+
+  try {
+    const resp = await fetch(safeCheck.url, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Talchapidia-B2B-Webhook/1.0',
+        'X-Talcha-Event': event,
+        'X-Talcha-Delivery-Id': deliveryId,
+        'X-Talcha-Timestamp': timestampIso,
+        'X-Talcha-Attempt': String(attemptNumber),
+        'X-Talcha-Signature-256': `sha256=${signature}`,
+      },
+      body: rawBody,
+      signal: AbortSignal.timeout(6000),
+    });
+    httpStatus = resp.status;
+    try {
+      const respText = await resp.text();
+      if (respText) {
+        responseSnippet = respText.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').slice(0, 500);
+      }
+    } catch {
+      // ignore body read failures
+    }
+    if (httpStatus >= 200 && httpStatus < 300) {
+      status = 'delivered';
+    } else if (httpStatus >= 300 && httpStatus < 400) {
+      errorMessage = `Redirecionamento HTTP ${httpStatus} bloqueado por segurança.`;
+    } else {
+      errorMessage = `Endpoint respondeu HTTP ${httpStatus}.`;
+    }
+  } catch (err: any) {
+    const msg = String(err?.name === 'TimeoutError' ? 'Tempo limite de 6s excedido.' : err?.message || 'Erro de rede.');
+    errorMessage = sanitizeWebhookText(msg, 240);
+  }
+
+  const latencyMs = Math.max(0, Math.min(60000, Date.now() - start));
+  return {
+    id: deliveryId,
+    uid: ownerUid,
+    ownerId: ownerUid,
+    webhookId: wh.id,
+    supplierName: wh.supplierName,
+    event,
+    proposalId: sanitizeSafeId(proposal.id, 'ping_test'),
+    proposalCodigo: sanitizeWebhookText(proposal.codigo, 40) || 'PROP',
+    ...(proposal.orderNumber ? { orderNumber: sanitizeWebhookText(proposal.orderNumber, 40) } : {}),
+    status,
+    httpStatus,
+    latencyMs,
+    attemptNumber,
+    ...(retryOfDeliveryId ? { retryOfDeliveryId } : {}),
+    signaturePreview,
+    payloadSnapshot,
+    ...(responseSnippet ? { responseSnippet } : {}),
+    ...(errorMessage ? { errorMessage } : {}),
+    createdAt: timestampIso,
+  };
+}
+
+function recordWebhookDeliveries(newEntries: StoredWebhookDelivery[], webhooksSnapshot: StoredSupplierWebhook[]) {
+  if (newEntries.length === 0) return;
+  const existing = readJsonFile<StoredWebhookDelivery[]>(WEBHOOK_DELIVERIES_FILE, []);
+  const merged = [...newEntries, ...existing].slice(0, 300);
+  writeJsonFile(WEBHOOK_DELIVERIES_FILE, merged);
+
+  const byId = new Map(webhooksSnapshot.map((w) => [w.id, w]));
+  let touched = false;
+  for (const d of newEntries) {
+    const target = byId.get(d.webhookId);
+    if (target) {
+      target.lastTriggeredAt = d.createdAt;
+      target.lastStatusCode = d.httpStatus;
+      target.updatedAt = d.createdAt;
+      touched = true;
+    }
+  }
+  if (touched) {
+    writeJsonFile(SUPPLIER_WEBHOOKS_FILE, webhooksSnapshot);
+  }
+}
+
+async function dispatchMatchingWebhooks(params: {
+  ownerUid: string;
+  event: SupplierWebhookEvent;
+  proposal: {
+    id: string;
+    codigo: string;
+    titulo: string;
+    estabelecimento: string;
+    segmento?: string;
+    valorMensalEstimado?: number;
+    margemBrutaPct?: number;
+    xicarasDia?: number;
+    blends?: string[];
+    aprovadoPorNome?: string;
+    aprovadoPorCargo?: string;
+    numeroPedidoCompra?: string;
+    orderNumber?: string;
+    decisaoEm?: string;
+    decisaoNota?: string;
+  };
+  force?: boolean;
+}) {
+  const allHooks = readJsonFile<StoredSupplierWebhook[]>(SUPPLIER_WEBHOOKS_FILE, []);
+  const allDeliveries = readJsonFile<StoredWebhookDelivery[]>(WEBHOOK_DELIVERIES_FILE, []);
+  const propId = sanitizeSafeId(params.proposal.id);
+  if (!propId) return { deliveries: [], skippedCount: 0, matchedCount: 0 };
+
+  const targets = allHooks.filter(
+    (wh) =>
+      wh.enabled &&
+      wh.events.includes(params.event) &&
+      (wh.ownerId === params.ownerUid || wh.isGlobalAdmin)
+  );
+  if (targets.length === 0) {
+    return { deliveries: [], skippedCount: 0, matchedCount: 0 };
+  }
+
+  let skippedCount = 0;
+  const toSend: StoredSupplierWebhook[] = [];
+  for (const wh of targets) {
+    if (!params.force) {
+      const alreadySent = allDeliveries.some(
+        (d) =>
+          d.webhookId === wh.id &&
+          d.proposalId === propId &&
+          d.event === params.event &&
+          d.status === 'delivered'
+      );
+      if (alreadySent) {
+        skippedCount += 1;
+        continue;
+      }
+    }
+    toSend.push(wh);
+  }
+
+  if (toSend.length === 0) {
+    return { deliveries: [], skippedCount, matchedCount: targets.length };
+  }
+
+  const results = await Promise.all(
+    toSend.map((wh) => deliverSingleWebhook(wh, params.event, { ...params.proposal, id: propId }, wh.ownerId))
+  );
+  recordWebhookDeliveries(results, allHooks);
+
+  logAudit('SUPPLIER_WEBHOOK_DISPATCHED', {
+    event: params.event,
+    proposalId: propId,
+    count: results.length,
+    delivered: results.filter((r) => r.status === 'delivered').length,
+  });
+
+  return { deliveries: results, skippedCount, matchedCount: targets.length };
+}
+
+app.get('/api/webhooks/supplier', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+
+  const hooks = readJsonFile<StoredSupplierWebhook[]>(SUPPLIER_WEBHOOKS_FILE, []).filter(
+    (w) => caller.isAdmin || w.ownerId === caller.uid
+  );
+  const deliveries = readJsonFile<StoredWebhookDelivery[]>(WEBHOOK_DELIVERIES_FILE, [])
+    .filter((d) => caller.isAdmin || d.ownerId === caller.uid)
+    .slice(0, 60);
+
+  return res.json({
+    webhooks: hooks.map(toPublicWebhook),
+    deliveries,
+  });
+});
+
+app.post('/api/webhooks/supplier', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+
+  const body = req.body || {};
+  const supplierName = sanitizeWebhookText(body.supplierName, 120);
+  const description = sanitizeWebhookText(body.description, 240);
+  if (!supplierName) {
+    return res.status(400).json({ error: 'Informe o nome do fornecedor ou sistema ERP.' });
+  }
+  const safeUrl = await assertSafeWebhookUrl(String(body.endpointUrl || ''));
+  if (!safeUrl.ok) {
+    return res.status(400).json({ error: safeUrl.error });
+  }
+  const rawEvents = Array.isArray(body.events) ? body.events : ['proposal_approved'];
+  const events: SupplierWebhookEvent[] = Array.from(
+    new Set<SupplierWebhookEvent>(
+      rawEvents.filter((e: unknown): e is SupplierWebhookEvent =>
+        typeof e === 'string' && (ALLOWED_WEBHOOK_EVENTS as readonly string[]).includes(e)
+      )
+    )
+  ).slice(0, 5);
+  if (events.length === 0) {
+    return res.status(400).json({ error: 'Selecione ao menos um evento para notificação.' });
+  }
+
+  const hooks = readJsonFile<StoredSupplierWebhook[]>(SUPPLIER_WEBHOOKS_FILE, []);
+  const requestedId = sanitizeSafeId(body.id);
+  const existingIdx = requestedId ? hooks.findIndex((h) => h.id === requestedId) : -1;
+  if (existingIdx < 0 && hooks.filter((h) => h.ownerId === caller.uid).length >= 15) {
+    return res.status(400).json({ error: 'Limite de 15 endpoints webhook por conta atingido.' });
+  }
+
+  const secretMode: 'auto' | 'custom' = body.secretMode === 'custom' ? 'custom' : 'auto';
+  const rawSecretToken = typeof body.secretToken === 'string' ? body.secretToken : '';
+  let customTokenValidated: string | null = null;
+  if (secretMode === 'custom' && (existingIdx < 0 || rawSecretToken.trim().length > 0)) {
+    const check = sanitizeCustomSecretToken(rawSecretToken);
+    if (!check.ok) {
+      return res.status(400).json({ error: check.error });
+    }
+    customTokenValidated = check.token;
+  }
+
+  const nowIso = new Date().toISOString();
+  const id = requestedId || `wh_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+
+  if (existingIdx >= 0) {
+    const existing = hooks[existingIdx];
+    if (!caller.isAdmin && existing.ownerId !== caller.uid) {
+      return res.status(403).json({ error: 'Permissão negada para atualizar este webhook.' });
+    }
+    existing.supplierName = supplierName;
+    existing.endpointUrl = safeUrl.url;
+    existing.events = events;
+    existing.enabled = body.enabled !== false;
+    existing.description = description || undefined;
+    existing.updatedAt = nowIso;
+
+    let generatedSecret: string | undefined;
+    if (secretMode === 'custom' && customTokenValidated) {
+      existing.secretSource = 'custom';
+      existing.encryptedSecret = encryptWebhookSecret(customTokenValidated);
+      existing.secretHint = maskSecretHint(customTokenValidated);
+      existing.secretVersion = (existing.secretVersion || 1) + 1;
+    } else if (secretMode === 'auto' && existing.secretSource === 'custom') {
+      existing.secretSource = 'auto';
+      delete existing.encryptedSecret;
+      existing.secretVersion = (existing.secretVersion || 1) + 1;
+      generatedSecret = deriveWebhookSecret(id, existing.secretVersion);
+      existing.secretHint = maskSecretHint(generatedSecret);
+    }
+
+    hooks[existingIdx] = existing;
+    writeJsonFile(SUPPLIER_WEBHOOKS_FILE, hooks);
+    logAudit('SUPPLIER_WEBHOOK_UPDATED', { webhookId: id, supplierName, events, secretSource: existing.secretSource || 'auto' });
+    return res.json({
+      success: true,
+      webhook: toPublicWebhook(existing),
+      ...(generatedSecret ? { signingSecret: generatedSecret } : {}),
+    });
+  }
+
+  const secretVersion = 1;
+  let signingSecretToReveal: string | undefined;
+  let encryptedSecret: EncryptedSecretEnvelope | undefined;
+  let secretHint: string;
+  if (secretMode === 'custom' && customTokenValidated) {
+    encryptedSecret = encryptWebhookSecret(customTokenValidated);
+    secretHint = maskSecretHint(customTokenValidated);
+  } else {
+    const derived = deriveWebhookSecret(id, secretVersion);
+    secretHint = maskSecretHint(derived);
+    signingSecretToReveal = derived;
+  }
+
+  const record: StoredSupplierWebhook = {
+    id,
+    uid: caller.uid,
+    ownerId: caller.uid,
+    isGlobalAdmin: caller.isAdmin,
+    supplierName,
+    endpointUrl: safeUrl.url,
+    events,
+    enabled: body.enabled !== false,
+    secretVersion,
+    secretSource: secretMode === 'custom' && customTokenValidated ? 'custom' : 'auto',
+    secretHint,
+    ...(encryptedSecret ? { encryptedSecret } : {}),
+    ...(description ? { description } : {}),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  hooks.unshift(record);
+  writeJsonFile(SUPPLIER_WEBHOOKS_FILE, hooks.slice(0, 200));
+  logAudit('SUPPLIER_WEBHOOK_CREATED', { webhookId: id, supplierName, events, secretSource: record.secretSource });
+
+  return res.status(201).json({
+    success: true,
+    webhook: toPublicWebhook(record),
+    ...(signingSecretToReveal ? { signingSecret: signingSecretToReveal } : {}),
+  });
+});
+
+app.patch('/api/webhooks/supplier/:id', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+
+  const id = sanitizeSafeId(req.params.id);
+  const hooks = readJsonFile<StoredSupplierWebhook[]>(SUPPLIER_WEBHOOKS_FILE, []);
+  const target = hooks.find((h) => h.id === id);
+  if (!target) {
+    return res.status(404).json({ error: 'Webhook não encontrado.' });
+  }
+  if (!caller.isAdmin && target.ownerId !== caller.uid) {
+    return res.status(403).json({ error: 'Sem permissão para alterar este webhook.' });
+  }
+
+  const body = req.body || {};
+  if (typeof body.supplierName === 'string') {
+    const cleaned = sanitizeWebhookText(body.supplierName, 120);
+    if (!cleaned) return res.status(400).json({ error: 'Nome do fornecedor inválido.' });
+    target.supplierName = cleaned;
+  }
+  if (typeof body.description === 'string') {
+    target.description = sanitizeWebhookText(body.description, 240);
+  }
+  if (typeof body.endpointUrl === 'string') {
+    const safeUrl = await assertSafeWebhookUrl(body.endpointUrl);
+    if (!safeUrl.ok) return res.status(400).json({ error: safeUrl.error });
+    target.endpointUrl = safeUrl.url;
+  }
+  if (Array.isArray(body.events)) {
+    const events: SupplierWebhookEvent[] = Array.from(
+      new Set<SupplierWebhookEvent>(
+        body.events.filter((e: unknown): e is SupplierWebhookEvent =>
+          typeof e === 'string' && (ALLOWED_WEBHOOK_EVENTS as readonly string[]).includes(e)
+        )
+      )
+    ).slice(0, 5);
+    if (events.length === 0) return res.status(400).json({ error: 'Selecione ao menos um evento.' });
+    target.events = events;
+  }
+  if (typeof body.enabled === 'boolean') {
+    target.enabled = body.enabled;
+  }
+
+  let rotatedSecret: string | undefined;
+  if (body.secretMode === 'custom' && typeof body.secretToken === 'string' && body.secretToken.trim().length > 0) {
+    const check = sanitizeCustomSecretToken(body.secretToken);
+    if (!check.ok) return res.status(400).json({ error: check.error });
+    target.secretSource = 'custom';
+    target.encryptedSecret = encryptWebhookSecret(check.token);
+    target.secretHint = maskSecretHint(check.token);
+    target.secretVersion = (target.secretVersion || 1) + 1;
+  } else if (body.rotateSecret === true) {
+    target.secretSource = 'auto';
+    delete target.encryptedSecret;
+    target.secretVersion = (target.secretVersion || 1) + 1;
+    rotatedSecret = deriveWebhookSecret(target.id, target.secretVersion);
+    target.secretHint = maskSecretHint(rotatedSecret);
+  }
+
+  target.updatedAt = new Date().toISOString();
+  writeJsonFile(SUPPLIER_WEBHOOKS_FILE, hooks);
+  logAudit('SUPPLIER_WEBHOOK_UPDATED', {
+    webhookId: id,
+    enabled: target.enabled,
+    secretSource: target.secretSource || 'auto',
+    rotated: Boolean(rotatedSecret),
+  });
+
+  return res.json({
+    success: true,
+    webhook: toPublicWebhook(target),
+    ...(rotatedSecret ? { signingSecret: rotatedSecret } : {}),
+  });
+});
+
+app.delete('/api/webhooks/supplier/:id', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+
+  const id = sanitizeSafeId(req.params.id);
+  const hooks = readJsonFile<StoredSupplierWebhook[]>(SUPPLIER_WEBHOOKS_FILE, []);
+  const target = hooks.find((h) => h.id === id);
+  if (!target) {
+    return res.status(404).json({ error: 'Webhook não encontrado.' });
+  }
+  if (!caller.isAdmin && target.ownerId !== caller.uid) {
+    return res.status(403).json({ error: 'Sem permissão para remover este webhook.' });
+  }
+
+  writeJsonFile(
+    SUPPLIER_WEBHOOKS_FILE,
+    hooks.filter((h) => h.id !== id)
+  );
+  logAudit('SUPPLIER_WEBHOOK_DELETED', { webhookId: id });
+  return res.json({ success: true });
+});
+
+app.post('/api/webhooks/supplier/:id/test', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+
+  const id = sanitizeSafeId(req.params.id);
+  const hooks = readJsonFile<StoredSupplierWebhook[]>(SUPPLIER_WEBHOOKS_FILE, []);
+  const target = hooks.find((h) => h.id === id);
+  if (!target) {
+    return res.status(404).json({ error: 'Webhook não encontrado.' });
+  }
+  if (!caller.isAdmin && target.ownerId !== caller.uid) {
+    return res.status(403).json({ error: 'Sem permissão para testar este webhook.' });
+  }
+
+  const delivery = await deliverSingleWebhook(
+    target,
+    'test_ping',
+    {
+      id: 'ping_test',
+      codigo: 'PING-TEST',
+      titulo: 'Teste de Conectividade Talchápidia B2B',
+      estabelecimento: sanitizeWebhookText(req.body?.establishmentName, 150) || 'Estabelecimento Parceiro Talchá',
+      segmento: 'Restaurante',
+      valorMensalEstimado: 12400,
+      margemBrutaPct: 86,
+      xicarasDia: 28,
+      blends: ['Earl Grey Especial', 'Cherry Rose', 'Doce Amêndoa'],
+      aprovadoPorNome: 'Teste de Integração',
+      decisaoNota: 'Verificação automática de assinatura HMAC-SHA256 e latência.',
+    },
+    target.ownerId
+  );
+  recordWebhookDeliveries([delivery], hooks);
+  return res.json({ success: delivery.status === 'delivered', delivery });
+});
+
+app.post('/api/webhooks/deliveries/:deliveryId/retry', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+
+  const deliveryId = sanitizeSafeId(req.params.deliveryId);
+  if (!deliveryId) {
+    return res.status(400).json({ error: 'ID de entrega inválido.' });
+  }
+
+  const deliveries = readJsonFile<StoredWebhookDelivery[]>(WEBHOOK_DELIVERIES_FILE, []);
+  const original = deliveries.find((d) => d.id === deliveryId);
+  if (!original) {
+    return res.status(404).json({ error: 'Registro de entrega não encontrado.' });
+  }
+  if (!caller.isAdmin && original.ownerId !== caller.uid) {
+    return res.status(403).json({ error: 'Sem permissão para reenviar esta entrega.' });
+  }
+
+  const hooks = readJsonFile<StoredSupplierWebhook[]>(SUPPLIER_WEBHOOKS_FILE, []);
+  const target = hooks.find((h) => h.id === original.webhookId);
+  if (!target) {
+    return res.status(404).json({ error: 'Endpoint de webhook associado foi removido.' });
+  }
+  if (!caller.isAdmin && target.ownerId !== caller.uid) {
+    return res.status(403).json({ error: 'Sem permissão para disparar este webhook.' });
+  }
+
+  let proposalPayload: any = {
+    id: original.proposalId || 'ping_test',
+    codigo: original.proposalCodigo || 'PROP',
+    titulo: `Reenvio · ${original.proposalCodigo || 'Proposta B2B'}`,
+    estabelecimento: 'Estabelecimento Parceiro Talchá',
+    orderNumber: original.orderNumber,
+  };
+  if (original.payloadSnapshot) {
+    try {
+      const parsed = JSON.parse(original.payloadSnapshot);
+      if (parsed?.proposal && typeof parsed.proposal === 'object') {
+        proposalPayload = {
+          ...parsed.proposal,
+          id: sanitizeSafeId(parsed.proposal.id || original.proposalId, 'ping_test'),
+          codigo: sanitizeWebhookText(parsed.proposal.codigo || original.proposalCodigo, 40) || 'PROP',
+        };
+      }
+    } catch {
+      // fallback to minimal snapshot
+    }
+  }
+
+  const retried = await deliverSingleWebhook(
+    target,
+    original.event,
+    proposalPayload,
+    target.ownerId,
+    {
+      attemptNumber: (original.attemptNumber || 1) + 1,
+      retryOfDeliveryId: original.id,
+    }
+  );
+  recordWebhookDeliveries([retried], hooks);
+  logAudit('SUPPLIER_WEBHOOK_RETRIED', {
+    originalDeliveryId: original.id,
+    newDeliveryId: retried.id,
+    webhookId: target.id,
+    status: retried.status,
+    attemptNumber: retried.attemptNumber,
+  });
+
+  return res.json({
+    success: retried.status === 'delivered',
+    delivery: retried,
+  });
+});
+
+app.post('/api/webhooks/dispatch', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+
+  const body = req.body || {};
+  const event = String(body.event || 'proposal_approved');
+  if (!(ALLOWED_WEBHOOK_EVENTS as readonly string[]).includes(event)) {
+    return res.status(400).json({ error: 'Evento de webhook inválido.' });
+  }
+  const proposal = body.proposal || {};
+  const proposalId = sanitizeSafeId(proposal.id || body.proposalId);
+  if (!proposalId) {
+    return res.status(400).json({ error: 'proposalId obrigatório.' });
+  }
+
+  const result = await dispatchMatchingWebhooks({
+    ownerUid: caller.uid,
+    event: event as SupplierWebhookEvent,
+    force: Boolean(body.force),
+    proposal: {
+      id: proposalId,
+      codigo: sanitizeWebhookText(proposal.codigo, 40) || proposalId.slice(0, 18),
+      titulo: sanitizeWebhookText(proposal.titulo, 140) || 'Proposta B2B Talchá',
+      estabelecimento: sanitizeWebhookText(proposal.estabelecimento, 150) || 'Estabelecimento Parceiro',
+      segmento: sanitizeWebhookText(proposal.segmento, 80) || 'Restaurante',
+      valorMensalEstimado: Number(proposal.valorMensalEstimado || 0),
+      margemBrutaPct: Number(proposal.margemBrutaPct || 0),
+      xicarasDia: Number(proposal.xicarasDia || 0),
+      blends: Array.isArray(proposal.blends)
+        ? proposal.blends.slice(0, 20).map((b: unknown) => sanitizeWebhookText(b, 80)).filter(Boolean)
+        : [],
+      aprovadoPorNome: sanitizeWebhookText(proposal.aprovadoPorNome, 120) || undefined,
+      aprovadoPorCargo: sanitizeWebhookText(proposal.aprovadoPorCargo, 80) || undefined,
+      numeroPedidoCompra: sanitizeWebhookText(proposal.numeroPedidoCompra, 60) || undefined,
+      orderNumber: sanitizeWebhookText(proposal.orderNumber, 40) || undefined,
+      decisaoEm: sanitizeWebhookText(proposal.decisaoEm, 40) || undefined,
+      decisaoNota: sanitizeWebhookText(proposal.decisaoNota, 500) || undefined,
+    },
+  });
+
+  return res.json({ success: true, ...result });
+});
+
+app.post('/api/webhooks/dispatch-shared', async (req, res) => {
+  const shareId = String(req.body?.shareId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{8,128}$/.test(shareId)) {
+    return res.status(400).json({ error: 'shareId inválido.' });
+  }
+  const cfg = loadFirebaseRuntimeConfig();
+  if (!cfg.projectId) {
+    return res.status(500).json({ error: 'Configuração Firestore ausente no servidor.' });
+  }
+  try {
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      cfg.projectId
+    )}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents/shared_propostas/${encodeURIComponent(
+      shareId
+    )}`;
+    const fsRes = await fetch(docUrl, { signal: AbortSignal.timeout(5000) });
+    if (!fsRes.ok) {
+      return res.status(404).json({ error: 'Proposta compartilhada não encontrada.' });
+    }
+    const fsJson = await fsRes.json();
+    const f = fsJson?.fields;
+    if (!f) return res.status(404).json({ error: 'Dados da proposta indisponíveis.' });
+
+    const status = String(f.status?.stringValue || '');
+    const event: SupplierWebhookEvent | null =
+      status === 'aprovada'
+        ? 'proposal_approved'
+        : status === 'ajustes_solicitados'
+        ? 'revision_requested'
+        : null;
+    if (!event) {
+      return res.json({ success: true, deliveries: [], skippedCount: 0, matchedCount: 0 });
+    }
+
+    const ownerUid = sanitizeSafeId(f.ownerId?.stringValue || f.uid?.stringValue);
+    const propId = sanitizeSafeId(f.sourcePropostaId?.stringValue || shareId);
+    const blendsRaw = f.blends?.arrayValue?.values;
+    const blends = Array.isArray(blendsRaw)
+      ? blendsRaw.map((b: any) => sanitizeWebhookText(b?.stringValue, 80)).filter(Boolean).slice(0, 20)
+      : [];
+
+    const result = await dispatchMatchingWebhooks({
+      ownerUid,
+      event,
+      proposal: {
+        id: propId,
+        codigo: sanitizeWebhookText(f.codigo?.stringValue, 40) || propId,
+        titulo: sanitizeWebhookText(f.titulo?.stringValue, 140) || 'Proposta B2B Talchá',
+        estabelecimento: sanitizeWebhookText(f.estabelecimento?.stringValue, 150) || 'Estabelecimento Parceiro',
+        segmento: sanitizeWebhookText(f.segmento?.stringValue, 80) || 'Restaurante',
+        valorMensalEstimado: Number(f.valorMensalEstimado?.doubleValue ?? f.valorMensalEstimado?.integerValue ?? 0),
+        margemBrutaPct: Number(f.margemBrutaPct?.doubleValue ?? f.margemBrutaPct?.integerValue ?? 0),
+        xicarasDia: Number(f.xicarasDia?.integerValue ?? f.xicarasDia?.doubleValue ?? 0),
+        blends,
+        aprovadoPorNome: sanitizeWebhookText(f.aprovadoPorNome?.stringValue, 120) || undefined,
+        aprovadoPorCargo: sanitizeWebhookText(f.aprovadoPorCargo?.stringValue, 80) || undefined,
+        numeroPedidoCompra: sanitizeWebhookText(f.numeroPedidoCompra?.stringValue, 60) || undefined,
+        decisaoEm: sanitizeWebhookText(f.decisaoEm?.stringValue, 40) || undefined,
+        decisaoNota: sanitizeWebhookText(f.decisaoNota?.stringValue, 500) || undefined,
+      },
+    });
+
+    return res.json({ success: true, ...result });
+  } catch {
+    return res.status(502).json({ error: 'Falha ao consultar proposta compartilhada para disparo.' });
+  }
 });
 
 // Google Search Grounding (gemini-4-hydrogen)

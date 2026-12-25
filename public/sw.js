@@ -5,7 +5,7 @@
 // 3. Cache-First with Network Timeout: Blend Images, Equipment Photos, Web Fonts & Brand Assets
 // 4. Network-First with Fast Timeout Fallback (3.5s / 4.5s): Static Bundles & App Shell Navigation
 
-const CACHE_VERSION = 'v112';
+const CACHE_VERSION = 'v120';
 const STATIC_CACHE_NAME = `talchapidia-static-${CACHE_VERSION}`;
 const IMAGE_CACHE_NAME = `talchapidia-images-${CACHE_VERSION}`;
 const FONT_CACHE_NAME = `talchapidia-fonts-${CACHE_VERSION}`;
@@ -29,10 +29,10 @@ const APP_SHELL_ASSETS = [
   '/icon-192.png',
   '/icon-512.png',
   '/apple-touch-icon.png',
-  '/assets/index-B-h_qskT.js?v=112',
+  '/assets/index-B-h_qskT.js?v=114',
   '/assets/index-xYMwszd6.css?v=87',
-  '/assets/chunks/talcha-core.css?v=112',
-  '/assets/chunks/talcha-lazy.css?v=112',
+  '/assets/chunks/talcha-core.css?v=114',
+  '/assets/chunks/talcha-lazy.css?v=114',
   '/assets/logo_talcha_preto.png',
   '/assets/logo_talcha_branco.png',
 ];

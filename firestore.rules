@@ -665,6 +665,129 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSupplierWebhook(data, webhookId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'ownerId', 'supplierName', 'endpointUrl',
+          'events', 'enabled', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'ownerId', 'supplierName', 'endpointUrl',
+          'events', 'enabled', 'secretHint', 'secretSource', 'description',
+          'lastTriggeredAt', 'lastStatusCode', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == webhookId
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.supplierName is string
+        && data.supplierName.size() >= 1
+        && data.supplierName.size() <= 120
+        && data.endpointUrl is string
+        && data.endpointUrl.size() >= 10
+        && data.endpointUrl.size() <= 500
+        && data.endpointUrl.matches('^https://.+')
+        && data.events is list
+        && data.events.size() >= 1
+        && data.events.size() <= 5
+        && data.events[0] is string
+        && data.events.hasOnly(['proposal_approved', 'order_converted', 'revision_requested'])
+        && data.enabled is bool
+        && (!data.keys().hasAny(['secretHint']) || (data.secretHint is string && data.secretHint.size() <= 32))
+        && (!data.keys().hasAny(['secretSource']) || data.secretSource in ['auto', 'custom'])
+        && (!data.keys().hasAny(['description']) || (data.description is string && data.description.size() <= 240))
+        && (!data.keys().hasAny(['lastTriggeredAt']) || (data.lastTriggeredAt is string && data.lastTriggeredAt.size() <= 40))
+        && (!data.keys().hasAny(['lastStatusCode']) || ((data.lastStatusCode is int || data.lastStatusCode is float) && data.lastStatusCode >= 0 && data.lastStatusCode <= 599))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWebhookDelivery(data, deliveryId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'ownerId', 'webhookId', 'supplierName', 'event',
+          'proposalId', 'proposalCodigo', 'status', 'httpStatus',
+          'latencyMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'ownerId', 'webhookId', 'supplierName', 'event',
+          'proposalId', 'proposalCodigo', 'orderNumber', 'status',
+          'httpStatus', 'latencyMs', 'errorMessage', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == deliveryId
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.webhookId)
+        && data.supplierName is string
+        && data.supplierName.size() >= 1
+        && data.supplierName.size() <= 120
+        && data.event in ['proposal_approved', 'order_converted', 'revision_requested', 'test_ping']
+        && isValidId(data.proposalId)
+        && data.proposalCodigo is string
+        && data.proposalCodigo.size() >= 1
+        && data.proposalCodigo.size() <= 40
+        && (!data.keys().hasAny(['orderNumber']) || (data.orderNumber is string && data.orderNumber.size() <= 40))
+        && data.status in ['delivered', 'failed', 'skipped']
+        && (data.httpStatus is int || data.httpStatus is float)
+        && data.httpStatus >= 0
+        && data.httpStatus <= 599
+        && (data.latencyMs is int || data.latencyMs is float)
+        && data.latencyMs >= 0
+        && data.latencyMs <= 60000
+        && (!data.keys().hasAny(['errorMessage']) || (data.errorMessage is string && data.errorMessage.size() <= 240))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAutoRestockSchedule(data, scheduleId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'ownerId', 'name', 'establishmentName',
+          'dayOfMonth', 'coverDays', 'blendNames', 'totalTins',
+          'enabled', 'priority', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'ownerId', 'name', 'establishmentName',
+          'dayOfMonth', 'coverDays', 'blendNames', 'totalTins',
+          'enabled', 'priority', 'notes', 'lastRunAt', 'nextRunDate',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == scheduleId
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && data.establishmentName is string
+        && data.establishmentName.size() >= 1
+        && data.establishmentName.size() <= 150
+        && (data.dayOfMonth is int || data.dayOfMonth is float)
+        && data.dayOfMonth >= 1
+        && data.dayOfMonth <= 28
+        && (data.coverDays is int || data.coverDays is float)
+        && data.coverDays in [30, 45, 60]
+        && data.blendNames is list
+        && data.blendNames.size() >= 1
+        && data.blendNames.size() <= 20
+        && data.blendNames[0] is string
+        && data.blendNames[0].size() >= 1
+        && data.blendNames[0].size() <= 80
+        && (data.totalTins is int || data.totalTins is float)
+        && data.totalTins >= 1
+        && data.totalTins <= 500
+        && data.enabled is bool
+        && data.priority in ['normal', 'urgente']
+        && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 300))
+        && (!data.keys().hasAny(['lastRunAt']) || (data.lastRunAt is string && data.lastRunAt.size() <= 40))
+        && (!data.keys().hasAny(['nextRunDate']) || (data.nextRunDate is string && data.nextRunDate.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // Collection: /admins/{userId}
     // =========================================================================
@@ -1385,6 +1508,120 @@ service cloud.firestore {
 
       allow delete: if isVerifiedSignedIn() && isValidShareId(shareId) && (
         isAdmin() || existing().ownerId == request.auth.uid
+      );
+    }
+
+    // =========================================================================
+    // Collection: /supplier_webhooks/{webhookId}
+    // =========================================================================
+    match /supplier_webhooks/{webhookId} {
+      allow get: if isVerifiedSignedIn() && isValidId(webhookId) && (
+        isAdmin() || (existing().ownerId == request.auth.uid && existing().uid == request.auth.uid)
+      );
+
+      allow list: if isAdmin() || (
+        isVerifiedSignedIn()
+        && existing().ownerId == request.auth.uid
+        && existing().uid == request.auth.uid
+      );
+
+      allow create: if isVerifiedSignedIn()
+        && isValidId(webhookId)
+        && isValidSupplierWebhook(incoming(), webhookId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn()
+        && isValidId(webhookId)
+        && isValidSupplierWebhook(incoming(), webhookId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && existing().uid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'supplierName', 'endpointUrl', 'events', 'enabled',
+              'secretHint', 'secretSource', 'description', 'lastTriggeredAt',
+              'lastStatusCode', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() && isValidId(webhookId) && (
+        isAdmin() || existing().ownerId == request.auth.uid
+      );
+    }
+
+    // =========================================================================
+    // Collection: /webhook_deliveries/{deliveryId} (Immutable Audit Trail)
+    // =========================================================================
+    match /webhook_deliveries/{deliveryId} {
+      allow get: if isVerifiedSignedIn() && isValidId(deliveryId) && (
+        isAdmin() || (existing().ownerId == request.auth.uid && existing().uid == request.auth.uid)
+      );
+
+      allow list: if isAdmin() || (
+        isVerifiedSignedIn()
+        && existing().ownerId == request.auth.uid
+        && existing().uid == request.auth.uid
+      );
+
+      allow create: if isVerifiedSignedIn()
+        && isValidId(deliveryId)
+        && isValidWebhookDelivery(incoming(), deliveryId)
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // Collection: /auto_restock_schedules/{scheduleId}
+    // =========================================================================
+    match /auto_restock_schedules/{scheduleId} {
+      allow get: if isSignedIn() && isValidId(scheduleId) && (
+        isAdmin() || (existing().ownerId == request.auth.uid && existing().uid == request.auth.uid)
+      );
+
+      allow list: if isAdmin() || (
+        isSignedIn()
+        && existing().ownerId == request.auth.uid
+        && existing().uid == request.auth.uid
+      );
+
+      allow create: if isVerifiedSignedIn()
+        && isValidId(scheduleId)
+        && isValidAutoRestockSchedule(incoming(), scheduleId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn()
+        && isValidId(scheduleId)
+        && isValidAutoRestockSchedule(incoming(), scheduleId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && existing().uid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'establishmentName', 'dayOfMonth', 'coverDays',
+              'blendNames', 'totalTins', 'enabled', 'priority',
+              'notes', 'lastRunAt', 'nextRunDate', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() && isValidId(scheduleId) && (
+        isAdmin() || (existing().ownerId == request.auth.uid && existing().uid == request.auth.uid)
       );
     }
   }

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo, useCallback, Component } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, Component } from 'react';
 import {
   FileText,
   Briefcase,
@@ -41,6 +41,7 @@ import {
   TrendingUp,
   Award,
   Share2,
+  QrCode,
 } from 'lucide-react';
 import {
   CartesianGrid,
@@ -53,6 +54,11 @@ import {
 } from 'recharts';
 import CartaPdfPreviewModal from './CartaPdfPreviewModal';
 import GlobalDashboardSearchBar from './components/GlobalDashboardSearchBar';
+import type { ApprovedProposalSummary } from './components/ConversaoPedidoModal';
+import LowStockAlertBanner from './components/LowStockAlertBanner';
+import AutoRestockScheduleCard from './components/AutoRestockScheduleCard';
+import QrTableMenuModal from './components/QrTableMenuModal';
+import { dispatchSupplierWebhookEvent } from './services/supplierWebhooksService';
 
 function makeDashLazyComp<P = any>(
   slug: string,
@@ -149,6 +155,20 @@ const HistoricoPedidosDashboard = makeDashLazyComp<any>(
   '__TalchaDashboardOrdersMod',
   'HistoricoPedidosDashboard',
   220,
+  [DASH_DEP_FIREBASE]
+);
+const SupplierWebhooksCard = makeDashLazyComp<any>(
+  'dashboard-webhooks',
+  '__TalchaDashboardWebhooksMod',
+  'SupplierWebhooksCard',
+  200,
+  [DASH_DEP_FIREBASE]
+);
+const ConversaoPedidoModal = makeDashLazyComp<any>(
+  'dashboard-conversion',
+  '__TalchaDashboardConversionMod',
+  'ConversaoPedidoModal',
+  0,
   [DASH_DEP_FIREBASE]
 );
 import { downloadCertificadoExcelenciaPdf } from './utils/certificadoExcelenciaPdf';
@@ -589,12 +609,19 @@ function DashboardEstabelecimentoInner({
   const { language, localize } = useLang();
 
   const [activeTab, setActiveTab] = useState<
-    'overview' | 'cartas' | 'cartas_cha' | 'propostas' | 'pedidos' | 'catalogo' | 'lembretes'
+    'overview' | 'cartas' | 'cartas_cha' | 'propostas' | 'webhooks' | 'pedidos' | 'catalogo' | 'lembretes'
   >(() => {
     const init = (globalThis as any).__TALCHA_DASHBOARD_INIT_STATE__;
     if (variant === 'full' && init?.tab) return init.tab;
     return 'overview';
   });
+  const [webhooksCount, setWebhooksCount] = useState<number>(0);
+  const [lowStockCount, setLowStockCount] = useState<number>(0);
+  const [criticalStockCount, setCriticalStockCount] = useState<number>(0);
+  const handleLowStockAlertChange = useCallback((total: number, critical: number) => {
+    setLowStockCount(total);
+    setCriticalStockCount(critical);
+  }, []);
   const [cartas, setCartas] = useState<SavedCartaItem[]>([]);
   const [starterTemplates, setStarterTemplates] = useState<SavedCartaItem[]>([]);
   const [proposals, setProposals] = useState<CommercialProposalItem[]>([]);
@@ -621,6 +648,32 @@ function DashboardEstabelecimentoInner({
     openMonthly: 0,
     approvedMonthly: 0,
   });
+  const [propostasB2BList, setPropostasB2BList] = useState<ApprovedProposalSummary[]>([]);
+  const [conversionModalOpen, setConversionModalOpen] = useState<boolean>(false);
+  const [conversionModalTab, setConversionModalTab] = useState<'convert' | 'tracking'>('convert');
+  const [conversionInitialPropId, setConversionInitialPropId] = useState<string | null>(null);
+  const [propostasRefreshTick, setPropostasRefreshTick] = useState<number>(0);
+  const prevProposalStatusesRef = useRef<Map<string, string> | null>(null);
+
+  const openOrderConversionModal = useCallback(
+    (tab: 'convert' | 'tracking' = 'convert', propId: string | null = null) => {
+      setConversionModalTab(tab);
+      setConversionInitialPropId(propId);
+      setConversionModalOpen(true);
+    },
+    []
+  );
+
+  useEffect(() => {
+    const onOpenConv = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      const tab = detail?.tab === 'tracking' ? 'tracking' : 'convert';
+      const propId = typeof detail?.proposalId === 'string' ? detail.proposalId : null;
+      openOrderConversionModal(tab, propId);
+    };
+    window.addEventListener('talcha_open_order_conversion_modal', onOpenConv);
+    return () => window.removeEventListener('talcha_open_order_conversion_modal', onOpenConv);
+  }, [openOrderConversionModal]);
 
   useEffect(() => {
     const onSummary = (ev: Event) => {
@@ -701,13 +754,60 @@ function DashboardEstabelecimentoInner({
         let revisionsCount = 0;
         let openMonthly = 0;
         let approvedMonthly = 0;
+        const parsedList: ApprovedProposalSummary[] = [];
         for (const entry of json) {
           const f = entry?.document?.fields;
           if (!f) continue;
+          const docName = String(entry.document.name || '');
+          const id = String(f.id?.stringValue || docName.split('/').pop() || '');
           const status = String(f.status?.stringValue || 'pendente');
           const val = Number(
             f.valorMensalEstimado?.doubleValue ?? f.valorMensalEstimado?.integerValue ?? 0
           );
+          const blendsRaw = f.blends?.arrayValue?.values;
+          const blends = Array.isArray(blendsRaw)
+            ? blendsRaw.map((b: any) => String(b?.stringValue || '')).filter(Boolean)
+            : [];
+          if (id) {
+            parsedList.push({
+              id,
+              codigo: String(f.codigo?.stringValue || id),
+              titulo: String(f.titulo?.stringValue || 'Proposta B2B Talchá'),
+              estabelecimento: String(f.estabelecimento?.stringValue || ''),
+              segmento: String(f.segmento?.stringValue || 'Restaurante'),
+              formatoServico: f.formatoServico?.stringValue ? String(f.formatoServico.stringValue) : undefined,
+              status,
+              valorMensalEstimado: val,
+              margemBrutaPct: Number(f.margemBrutaPct?.doubleValue ?? f.margemBrutaPct?.integerValue ?? 0),
+              investimentoInicial:
+                f.investimentoInicial?.doubleValue !== undefined || f.investimentoInicial?.integerValue !== undefined
+                  ? Number(f.investimentoInicial?.doubleValue ?? f.investimentoInicial?.integerValue ?? 0)
+                  : undefined,
+              xicarasDia: Number(f.xicarasDia?.integerValue ?? f.xicarasDia?.doubleValue ?? 20),
+              precoVendaXicara: Number(f.precoVendaXicara?.doubleValue ?? f.precoVendaXicara?.integerValue ?? 16),
+              condicaoPagamento: f.condicaoPagamento?.stringValue ? String(f.condicaoPagamento.stringValue) : undefined,
+              prazoEntregaDias:
+                f.prazoEntregaDias?.integerValue !== undefined || f.prazoEntregaDias?.doubleValue !== undefined
+                  ? Number(f.prazoEntregaDias?.integerValue ?? f.prazoEntregaDias?.doubleValue ?? 0)
+                  : undefined,
+              validadeAte: f.validadeAte?.stringValue ? String(f.validadeAte.stringValue) : undefined,
+              itensCount: Number(f.itensCount?.integerValue ?? f.itensCount?.doubleValue ?? blends.length),
+              blends,
+              observacoesComerciais: f.observacoesComerciais?.stringValue
+                ? String(f.observacoesComerciais.stringValue)
+                : undefined,
+              aprovadoPorNome: f.aprovadoPorNome?.stringValue ? String(f.aprovadoPorNome.stringValue) : undefined,
+              aprovadoPorCargo: f.aprovadoPorCargo?.stringValue ? String(f.aprovadoPorCargo.stringValue) : undefined,
+              numeroPedidoCompra: f.numeroPedidoCompra?.stringValue
+                ? String(f.numeroPedidoCompra.stringValue)
+                : undefined,
+              decisaoNota: f.decisaoNota?.stringValue ? String(f.decisaoNota.stringValue) : undefined,
+              decisaoEm: f.decisaoEm?.stringValue ? String(f.decisaoEm.stringValue) : undefined,
+              orderId: f.orderId?.stringValue ? String(f.orderId.stringValue) : undefined,
+              orderNumber: f.orderNumber?.stringValue ? String(f.orderNumber.stringValue) : undefined,
+              orderCreatedAt: f.orderCreatedAt?.stringValue ? String(f.orderCreatedAt.stringValue) : undefined,
+            });
+          }
           total += 1;
           if (status === 'aprovada') {
             approvedCount += 1;
@@ -719,6 +819,42 @@ function DashboardEstabelecimentoInner({
           }
         }
         if (active) {
+          const prevMap = prevProposalStatusesRef.current;
+          const nextMap = new Map<string, string>();
+          const newlyApproved: ApprovedProposalSummary[] = [];
+          for (const p of parsedList) {
+            nextMap.set(p.id, p.status);
+            if (prevMap && prevMap.get(p.id) !== 'aprovada' && p.status === 'aprovada') {
+              newlyApproved.push(p);
+            }
+          }
+          prevProposalStatusesRef.current = nextMap;
+
+          if (newlyApproved.length > 0) {
+            for (const approvedProp of newlyApproved) {
+              dispatchSupplierWebhookEvent({
+                event: 'proposal_approved',
+                proposal: {
+                  id: approvedProp.id,
+                  codigo: approvedProp.codigo,
+                  titulo: approvedProp.titulo,
+                  estabelecimento: approvedProp.estabelecimento,
+                  segmento: approvedProp.segmento,
+                  valorMensalEstimado: approvedProp.valorMensalEstimado,
+                  margemBrutaPct: approvedProp.margemBrutaPct,
+                  xicarasDia: approvedProp.xicarasDia,
+                  blends: approvedProp.blends,
+                  aprovadoPorNome: approvedProp.aprovadoPorNome,
+                  aprovadoPorCargo: approvedProp.aprovadoPorCargo,
+                  numeroPedidoCompra: approvedProp.numeroPedidoCompra,
+                  decisaoEm: approvedProp.decisaoEm,
+                  decisaoNota: approvedProp.decisaoNota,
+                },
+              }).catch(() => {});
+            }
+          }
+
+          setPropostasB2BList(parsedList);
           setPropostasB2BKpis({
             total,
             pendingCount,
@@ -735,7 +871,7 @@ function DashboardEstabelecimentoInner({
     return () => {
       active = false;
     };
-  }, [firebaseUser?.uid, firebaseUser?.emailVerified, user?.uid, user?.role]);
+  }, [firebaseUser?.uid, firebaseUser?.emailVerified, user?.uid, user?.role, propostasRefreshTick]);
 
   // Filters
   const [cartaSearch, setCartaSearch] = useState('');
@@ -860,6 +996,18 @@ function DashboardEstabelecimentoInner({
   >({});
   const [copiedShareId, setCopiedShareId] = useState<string | null>(null);
   const [previewCarta, setPreviewCarta] = useState<SavedCartaItem | null>(null);
+  const [qrCarta, setQrCarta] = useState<{
+    id: string;
+    name: string;
+    establishmentName?: string;
+    businessType?: string;
+    serviceFormat?: string;
+    audienceProfile?: string;
+    operatingHours?: string;
+    menuHighlights?: string;
+    blends: string[];
+    dicasHarmonizacao?: Record<string, string>;
+  } | null>(null);
   const [editingProposalId, setEditingProposalId] = useState<string | null>(null);
   const [editQty, setEditQty] = useState('');
   const [editNotes, setEditNotes] = useState('');
@@ -3517,6 +3665,21 @@ function DashboardEstabelecimentoInner({
             {localize('Propostas Comerciais', 'Proposals', 'Propuestas')} ({proposals.length})
           </button>
           <button
+            id="tab-dashboard-webhooks"
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'webhooks'}
+            onClick={() => setActiveTab('webhooks')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
+              activeTab === 'webhooks'
+                ? 'bg-[#8B2635] text-white'
+                : 'text-[#5C564D] dark:text-[#C2B8AA] hover:text-[#1E1B18] dark:hover:text-white'
+            }`}
+          >
+            {localize('Webhooks', 'Webhooks', 'Webhooks')}
+            {webhooksCount > 0 ? ` (${webhooksCount})` : ''}
+          </button>
+          <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'pedidos'}
@@ -3528,6 +3691,22 @@ function DashboardEstabelecimentoInner({
             }`}
           >
             {localize('Histórico de Pedidos', 'Order History', 'Historial de Pedidos')} ({globalSearchQuery.trim() ? matchedOrdersCount : totalOrdersCount})
+            {lowStockCount > 0 && (
+              <span
+                className={`ml-1.5 font-bold ${
+                  activeTab === 'pedidos'
+                    ? 'text-[#FCE7B2]'
+                    : criticalStockCount > 0
+                    ? 'text-[#8B2635] dark:text-[#F3A1AD]'
+                    : 'text-[#8F5F14] dark:text-[#F3D78E]'
+                }`}
+              >
+                · {lowStockCount}{' '}
+                {lowStockCount === 1
+                  ? localize('alerta', 'alert', 'alerta')
+                  : localize('alertas', 'alerts', 'alertas')}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -3607,88 +3786,187 @@ function DashboardEstabelecimentoInner({
         )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {/* KPI PIPELINE: PROPOSTAS & APROVAÇÕES B2B (/propostas_b2b)             */}
+      {/* ALERTA PREVENTIVO: ESTOQUE DE BLENDS ABAIXO DE 14 DIAS                */}
       {/* ───────────────────────────────────────────────────────────────────── */}
       {activeTab === 'overview' && !globalSearchQuery.trim() && (
-        <section
-          aria-labelledby="heading-pipeline-propostas-b2b"
-          className="rounded-2xl bg-white dark:bg-[#1A1613] border border-[#E5DACB] dark:border-[#352C23] p-5 sm:p-6 space-y-4"
-        >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#EDE3D5] dark:border-[#2E251D]">
-            <div>
-              <span className="text-[11px] font-bold uppercase tracking-widest text-[#8B2635] dark:text-[#F3D78E] block">
-                {localize('Conversão Comercial B2B', 'B2B Sales Pipeline', 'Conversión Comercial B2B')}
-              </span>
-              <h3
-                id="heading-pipeline-propostas-b2b"
-                className="font-serif-editorial text-xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] mt-0.5"
-              >
-                {localize('Pipeline de Propostas & Aprovações', 'Proposals & Approvals Pipeline', 'Pipeline de Propuestas')}
-              </h3>
-            </div>
-            <button
-              id="btn-dashboard-open-propostas-b2b"
-              type="button"
-              onClick={() => {
-                try {
-                  window.dispatchEvent(new CustomEvent('talcha_open_tab', { detail: 'propostas_b2b' }));
-                } catch {}
-              }}
-              className="min-h-[40px] px-4 py-2 rounded-xl bg-[#8B2635] hover:bg-[#701D2A] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <span>{localize('Gerenciar Propostas B2B', 'Manage B2B Proposals', 'Gestionar Propuestas')}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs tabular-nums">
-            <div className="p-3.5 rounded-xl bg-[#FAF7F2] dark:bg-[#221C17] border border-[#E5DACB] dark:border-[#352C23]">
-              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#706B63] dark:text-[#A8A095] block">
-                {localize('Em Aberto', 'Open Pipeline', 'En Curso')}
-              </span>
-              <strong className="font-serif-editorial text-2xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] mt-0.5 block">
-                {propostasB2BKpis.pendingCount}
-              </strong>
-              <span className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
-                {formatBrlCurrency(propostasB2BKpis.openMonthly)}/{localize('mês', 'mo', 'mes')}
-              </span>
-            </div>
-            <div className="p-3.5 rounded-xl bg-[#F4FAF5] dark:bg-[#162518] border border-[#BCD4BF] dark:border-[#2C492E]">
-              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#235428] dark:text-[#7FE08A] block">
-                {localize('Aprovadas', 'Approved', 'Aprobadas')}
-              </span>
-              <strong className="font-serif-editorial text-2xl font-bold text-[#235428] dark:text-[#7FE08A] mt-0.5 block">
-                {propostasB2BKpis.approvedCount}
-              </strong>
-              <span className="text-[11px] text-[#2E6B34]/80 dark:text-[#7FE08A]/80">
-                {formatBrlCurrency(propostasB2BKpis.approvedMonthly)}/{localize('mês', 'mo', 'mes')}
-              </span>
-            </div>
-            <div className="p-3.5 rounded-xl bg-[#FAF7F2] dark:bg-[#221C17] border border-[#E5DACB] dark:border-[#352C23]">
-              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#9A3D17] dark:text-[#F3AA88] block">
-                {localize('Ajustes Pendentes', 'Revisions Needed', 'En Ajuste')}
-              </span>
-              <strong className="font-serif-editorial text-2xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] mt-0.5 block">
-                {propostasB2BKpis.revisionsCount}
-              </strong>
-              <span className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
-                {localize('Aguardando revisão', 'Awaiting update', 'Esperando revisión')}
-              </span>
-            </div>
-            <div className="p-3.5 rounded-xl bg-[#FAF7F2] dark:bg-[#221C17] border border-[#E5DACB] dark:border-[#352C23]">
-              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#706B63] dark:text-[#A8A095] block">
-                {localize('Total de Propostas', 'Total Proposals', 'Total')}
-              </span>
-              <strong className="font-serif-editorial text-2xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] mt-0.5 block">
-                {propostasB2BKpis.total}
-              </strong>
-              <span className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
-                {localize('Links compartilháveis', 'Shareable links', 'Enlaces compartibles')}
-              </span>
-            </div>
-          </div>
-        </section>
+        <LowStockAlertBanner
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          variant="banner"
+          cartas={cartas}
+          proposals={propostasB2BList}
+          resolveBlendNames={(c) =>
+            resolveCartaBlends(c)
+              .items.map((b: any) => String(b?.name || b?.title || b?.label || '').trim())
+              .filter(Boolean)
+          }
+          establishmentName={establishmentTitle}
+          language={language}
+          onOpenOrders={() => setActiveTab('pedidos')}
+          onAlertCountChange={handleLowStockAlertChange}
+          onStatusFeedback={showFeedback}
+        />
       )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* KPI PIPELINE: PROPOSTAS & APROVAÇÕES B2B (/propostas_b2b)             */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'overview' && !globalSearchQuery.trim() && (() => {
+        const approvedOnly = propostasB2BList.filter((p) => p.status === 'aprovada');
+        const pendingConversionCount = approvedOnly.filter((p) => !p.orderId).length;
+        const convertedOrdersCount = approvedOnly.filter((p) => Boolean(p.orderId)).length;
+        return (
+          <section
+            aria-labelledby="heading-pipeline-propostas-b2b"
+            className="rounded-2xl bg-white dark:bg-[#1A1613] border border-[#E5DACB] dark:border-[#352C23] p-5 sm:p-6 space-y-4"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-[#EDE3D5] dark:border-[#2E251D]">
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#6E6659] dark:text-[#A89E90]">
+                  <span className="font-bold uppercase tracking-widest text-[#8B2635] dark:text-[#F3D78E]">
+                    {localize('Conversão Comercial B2B', 'B2B Sales Pipeline', 'Conversión Comercial B2B')}
+                  </span>
+                  {approvedOnly.length > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">
+                        {pendingConversionCount}{' '}
+                        {pendingConversionCount === 1
+                          ? localize('pronta para pedido', 'ready for PO', 'lista para pedido')
+                          : localize('prontas para pedido', 'ready for PO', 'listas para pedido')}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">
+                        {convertedOrdersCount}{' '}
+                        {convertedOrdersCount === 1
+                          ? localize('pedido emitido', 'PO issued', 'pedido emitido')
+                          : localize('pedidos emitidos', 'POs issued', 'pedidos emitidos')}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <h3
+                  id="heading-pipeline-propostas-b2b"
+                  className="font-serif-editorial text-xl font-bold text-[#1E1B18] dark:text-[#FAF8F5]"
+                >
+                  {localize('Pipeline de Propostas & Aprovações', 'Proposals & Approvals Pipeline', 'Pipeline de Propuestas')}
+                </h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  id="btn-dashboard-convert-approved-order"
+                  type="button"
+                  onClick={() =>
+                    openOrderConversionModal(
+                      pendingConversionCount > 0 ? 'convert' : convertedOrdersCount > 0 ? 'tracking' : 'convert'
+                    )
+                  }
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#8B2635] hover:bg-[#701D2A] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+                >
+                  <span>
+                    {pendingConversionCount > 0
+                      ? localize(
+                          `Converter em Pedido (${pendingConversionCount})`,
+                          `Convert to Order (${pendingConversionCount})`,
+                          `Convertir a Pedido (${pendingConversionCount})`
+                        )
+                      : convertedOrdersCount > 0
+                      ? localize(
+                          `Rastrear Pedidos Convertidos (${convertedOrdersCount})`,
+                          `Track Converted Orders (${convertedOrdersCount})`,
+                          `Seguir Pedidos (${convertedOrdersCount})`
+                        )
+                      : localize('Converter Proposta em Pedido', 'Convert Proposal to Order', 'Convertir Propuesta')}
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  id="btn-dashboard-open-propostas-b2b"
+                  type="button"
+                  onClick={() => {
+                    try {
+                      window.dispatchEvent(new CustomEvent('talcha_open_tab', { detail: 'propostas_b2b' }));
+                    } catch {}
+                  }}
+                  className="min-h-[40px] px-4 py-2 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#221C17] hover:bg-[#F2EAE0] dark:hover:bg-[#2C241E] text-[#1E1B18] dark:text-[#FAF8F5] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <span>{localize('Gerenciar Propostas', 'Manage Proposals', 'Gestionar Propuestas')}</span>
+                </button>
+                <button
+                  id="btn-dashboard-jump-webhooks"
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('webhooks');
+                    setTimeout(() => {
+                      document
+                        .getElementById('dashboard-supplier-webhooks-anchor')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 40);
+                  }}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#171310] hover:bg-[#F2EAE0] dark:hover:bg-[#2C241E] text-[#1E1B18] dark:text-[#FAF8F5] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <span>{localize('Webhooks', 'Webhooks', 'Webhooks')}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs tabular-nums">
+              <div className="p-3.5 rounded-xl bg-[#FAF7F2] dark:bg-[#221C17] border border-[#E5DACB] dark:border-[#352C23]">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#706B63] dark:text-[#A8A095] block">
+                  {localize('Em Aberto', 'Open Pipeline', 'En Curso')}
+                </span>
+                <strong className="font-serif-editorial text-2xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] mt-0.5 block">
+                  {propostasB2BKpis.pendingCount}
+                </strong>
+                <span className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
+                  {formatBrlCurrency(propostasB2BKpis.openMonthly)}/{localize('mês', 'mo', 'mes')}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  openOrderConversionModal(
+                    pendingConversionCount > 0 ? 'convert' : 'tracking'
+                  )
+                }
+                className="text-left p-3.5 rounded-xl bg-[#F4FAF5] dark:bg-[#162518] border border-[#BCD4BF] dark:border-[#2C492E] hover:border-[#2E6B34] transition-colors cursor-pointer"
+              >
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#235428] dark:text-[#7FE08A] block">
+                  {localize('Aprovadas · Converter PO', 'Approved · Convert PO', 'Aprobadas · Convertir')}
+                </span>
+                <strong className="font-serif-editorial text-2xl font-bold text-[#235428] dark:text-[#7FE08A] mt-0.5 block">
+                  {propostasB2BKpis.approvedCount}
+                </strong>
+                <span className="text-[11px] text-[#2E6B34]/80 dark:text-[#7FE08A]/80">
+                  {formatBrlCurrency(propostasB2BKpis.approvedMonthly)}/{localize('mês', 'mo', 'mes')}
+                </span>
+              </button>
+              <div className="p-3.5 rounded-xl bg-[#FAF7F2] dark:bg-[#221C17] border border-[#E5DACB] dark:border-[#352C23]">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#9A3D17] dark:text-[#F3AA88] block">
+                  {localize('Ajustes Pendentes', 'Revisions Needed', 'En Ajuste')}
+                </span>
+                <strong className="font-serif-editorial text-2xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] mt-0.5 block">
+                  {propostasB2BKpis.revisionsCount}
+                </strong>
+                <span className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
+                  {localize('Aguardando revisão', 'Awaiting update', 'Esperando revisión')}
+                </span>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#FAF7F2] dark:bg-[#221C17] border border-[#E5DACB] dark:border-[#352C23]">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#706B63] dark:text-[#A8A095] block">
+                  {localize('Total de Propostas', 'Total Proposals', 'Total')}
+                </span>
+                <strong className="font-serif-editorial text-2xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] mt-0.5 block">
+                  {propostasB2BKpis.total}
+                </strong>
+                <span className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
+                  {localize('Links compartilháveis', 'Shareable links', 'Enlaces compartibles')}
+                </span>
+              </div>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* RECHARTS: TENDÊNCIA DE RECEITA POTENCIAL MENSAL (HISTÓRICO cartas_cha) */}
@@ -3961,6 +4239,25 @@ function DashboardEstabelecimentoInner({
       )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* WEBHOOKS EM TEMPO REAL PARA FORNECEDORES (/supplier_webhooks)         */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {((activeTab === 'overview' && !globalSearchQuery.trim()) ||
+        activeTab === 'propostas' ||
+        activeTab === 'webhooks') && (
+        <SupplierWebhooksCard
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          establishmentName={establishmentTitle}
+          language={language}
+          compact={activeTab !== 'webhooks'}
+          dedicated={activeTab === 'webhooks'}
+          onOpenDedicatedTab={() => setActiveTab('webhooks')}
+          onWebhooksCountChange={setWebhooksCount}
+          onStatusFeedback={showFeedback}
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
       {/* CALENDÁRIO SAZONAL DE BLENDS SELECIONADOS (PRIORIDADE & ATRAÇÃO B2B)  */}
       {/* ───────────────────────────────────────────────────────────────────── */}
       {((activeTab === 'overview' && !globalSearchQuery.trim()) || activeTab === 'lembretes') && (
@@ -4007,8 +4304,42 @@ function DashboardEstabelecimentoInner({
       )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {/* HISTÓRICO DE PEDIDOS: SOLICITAÇÕES DE REPOSIÇÃO DE ESTOQUE B2B        */}
+      {/* MONITOR DE ESTOQUE + HISTÓRICO DE PEDIDOS (REPOSIÇÃO B2B)             */}
       {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'pedidos' && (
+        <LowStockAlertBanner
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          variant="panel"
+          cartas={cartas}
+          proposals={propostasB2BList}
+          resolveBlendNames={(c) =>
+            resolveCartaBlends(c)
+              .items.map((b: any) => String(b?.name || b?.title || b?.label || '').trim())
+              .filter(Boolean)
+          }
+          establishmentName={establishmentTitle}
+          language={language}
+          onAlertCountChange={handleLowStockAlertChange}
+          onStatusFeedback={showFeedback}
+        />
+      )}
+      {activeTab === 'pedidos' && (
+        <AutoRestockScheduleCard
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          cartas={cartas}
+          proposals={propostasB2BList}
+          resolveBlendNames={(c) =>
+            resolveCartaBlends(c)
+              .items.map((b: any) => String(b?.name || b?.title || b?.label || '').trim())
+              .filter(Boolean)
+          }
+          establishmentName={establishmentTitle}
+          language={language}
+          onStatusFeedback={showFeedback}
+        />
+      )}
       {((activeTab === 'overview' && !globalSearchQuery.trim()) || activeTab === 'pedidos') && (
         <HistoricoPedidosDashboard
           uid={firebaseUser?.uid || user?.uid}
@@ -4023,6 +4354,13 @@ function DashboardEstabelecimentoInner({
           onMatchedCountChange={handleOrdersCountChange}
           onClearExternalSearch={() => handleGlobalSearchChange('')}
           onStatusFeedback={showFeedback}
+          onOpenConversionModal={() =>
+            openOrderConversionModal(
+              propostasB2BList.some((p) => p.status === 'aprovada' && !p.orderId)
+                ? 'convert'
+                : 'tracking'
+            )
+          }
           onOpenLeadModal={(interestType: string, recommendedTeaName?: string) =>
             onOpenLeadModal((interestType as LeadInterestType) || 'proposta', recommendedTeaName)
           }
@@ -4798,6 +5136,33 @@ function DashboardEstabelecimentoInner({
 
                             <button
                               type="button"
+                              onClick={() => {
+                                const blendNames = resolvedItems
+                                  .map((it: any) =>
+                                    String(it?.blend?.name || it?.name || it?.title || '').trim()
+                                  )
+                                  .filter(Boolean);
+                                setQrCarta({
+                                  id: carta.id,
+                                  name: carta.name || 'Carta de Chás Talchá',
+                                  establishmentName: carta.establishmentName || userProfile?.company || '',
+                                  businessType: carta.businessType || 'Restaurante',
+                                  serviceFormat: carta.serviceFormat || '',
+                                  audienceProfile: carta.audienceProfile || '',
+                                  operatingHours: carta.operatingHours || '',
+                                  menuHighlights: carta.menuHighlights || '',
+                                  blends: blendNames.length > 0 ? blendNames : carta.blends || [],
+                                  dicasHarmonizacao: carta.dicasHarmonizacao || {},
+                                });
+                              }}
+                              className="px-3 py-1.5 rounded-lg border border-[#8B2635]/40 bg-white dark:bg-[#1A1613] hover:bg-[#8B2635] hover:text-white hover:border-[#8B2635] text-xs font-semibold text-[#8B2635] dark:text-[#F3D78E] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                              <span>{localize('QR de Mesa', 'Table QR', 'QR de Mesa')}</span>
+                            </button>
+
+                            <button
+                              type="button"
                               onClick={() => onOpenLeadModal('proposta', carta.name)}
                               className="px-3 py-1.5 rounded-lg border border-[#C68A36]/50 bg-white dark:bg-[#1A1613] hover:bg-[#FAF4E8] dark:hover:bg-[#29221C] text-xs font-semibold text-[#8F5F14] dark:text-[#F2C374] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                             >
@@ -5477,6 +5842,63 @@ function DashboardEstabelecimentoInner({
           />
         );
       })()}
+
+      {conversionModalOpen && (
+        <ConversaoPedidoModal
+          isOpen={conversionModalOpen}
+          onClose={() => setConversionModalOpen(false)}
+          proposals={propostasB2BList}
+          initialProposalId={conversionInitialPropId}
+          initialTab={conversionModalTab}
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={
+            user?.role === 'admin' ||
+            String(firebaseUser?.email || '').toLowerCase() === 'comercial4@talcha.com.br'
+          }
+          establishmentFallback={establishmentTitle}
+          requesterFallback={userProfile?.displayName || user?.name || user?.email || 'Compras B2B'}
+          language={language}
+          onOrderConverted={({ proposalId, orderId, orderNumber, orderCreatedAt }: any) => {
+            setPropostasB2BList((prev) =>
+              prev.map((p) =>
+                p.id === proposalId ? { ...p, orderId, orderNumber, orderCreatedAt } : p
+              )
+            );
+            setPropostasRefreshTick((t) => t + 1);
+          }}
+          onJumpToOrders={() => {
+            setActiveTab('pedidos');
+            setTimeout(() => {
+              document
+                .getElementById('dashboard-historico-pedidos-anchor')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 120);
+          }}
+          onOpenPropostasHub={() => {
+            try {
+              window.dispatchEvent(new CustomEvent('talcha_open_tab', { detail: 'propostas_b2b' }));
+            } catch {}
+          }}
+          onRefreshProposals={() => setPropostasRefreshTick((t) => t + 1)}
+          onStatusFeedback={showFeedback}
+        />
+      )}
+
+      <QrTableMenuModal
+        isOpen={Boolean(qrCarta)}
+        carta={qrCarta}
+        existingShareUrl={qrCarta ? sharedLinksMap[qrCarta.id]?.shareUrl : undefined}
+        language={language}
+        onClose={() => setQrCarta(null)}
+        onShareUrlReady={(cartaId, shareUrl, syncedToCloud) => {
+          setSharedLinksMap((prev) => ({
+            ...prev,
+            [cartaId]: { shareUrl, syncedToCloud },
+          }));
+        }}
+        onStatusFeedback={showFeedback}
+      />
     </div>
   );
 }

@@ -1512,6 +1512,307 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SupplierWebhook": {
+      "title": "SupplierWebhook",
+      "description": "Configured outbound HTTPS webhook endpoint to notify suppliers in real time on B2B proposal approval and order conversion events. Signing secrets are stored server-side only; Firestore holds a masked secretHint.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Webhook document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "supplierName": {
+          "type": "string",
+          "description": "Display name of the supplier or ERP endpoint.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "endpointUrl": {
+          "type": "string",
+          "description": "Destination HTTPS webhook URL validated server-side against internal/private IP ranges.",
+          "minLength": 10,
+          "maxLength": 500,
+          "pattern": "^https://.+"
+        },
+        "events": {
+          "type": "array",
+          "description": "Subscribed webhook event names (1 to 5 items: proposal_approved, order_converted, revision_requested)."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether real-time webhook notifications are active for this endpoint."
+        },
+        "secretHint": {
+          "type": "string",
+          "description": "Masked last-4 hint of the server-side HMAC-SHA256 signing secret.",
+          "maxLength": 32
+        },
+        "secretSource": {
+          "type": "string",
+          "enum": ["auto", "custom"],
+          "description": "Whether the webhook signing token is server-generated (auto) or partner-supplied (custom)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional routing note or supplier department.",
+          "maxLength": 240
+        },
+        "lastTriggeredAt": {
+          "type": "string",
+          "description": "ISO timestamp of the most recent delivery attempt.",
+          "maxLength": 40
+        },
+        "lastStatusCode": {
+          "type": "number",
+          "description": "Most recent HTTP status code returned by the supplier endpoint (0 to 599)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "ownerId",
+        "supplierName",
+        "endpointUrl",
+        "events",
+        "enabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WebhookDeliveryLog": {
+      "title": "WebhookDeliveryLog",
+      "description": "Immutable delivery audit entry recording outbound supplier webhook notifications.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Delivery document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "webhookId": {
+          "type": "string",
+          "description": "Target supplier webhook ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "supplierName": {
+          "type": "string",
+          "description": "Snapshot of the supplier name at dispatch time.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "event": {
+          "type": "string",
+          "enum": ["proposal_approved", "order_converted", "revision_requested", "test_ping"],
+          "description": "Event type dispatched."
+        },
+        "proposalId": {
+          "type": "string",
+          "description": "Related B2B proposal ID or test sentinel.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "proposalCodigo": {
+          "type": "string",
+          "description": "Human-readable proposal code (e.g., PROP-2026-4812 or PING-TEST).",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "orderNumber": {
+          "type": "string",
+          "description": "Optional linked purchase order number.",
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": ["delivered", "failed", "skipped"],
+          "description": "Outcome of the outbound HTTP delivery."
+        },
+        "httpStatus": {
+          "type": "number",
+          "description": "HTTP response status code (0 for network/timeout error)."
+        },
+        "latencyMs": {
+          "type": "number",
+          "description": "Round-trip HTTP latency in milliseconds (0 to 60000)."
+        },
+        "errorMessage": {
+          "type": "string",
+          "description": "Optional short error summary when delivery fails.",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "ownerId",
+        "webhookId",
+        "supplierName",
+        "event",
+        "proposalId",
+        "proposalCodigo",
+        "status",
+        "httpStatus",
+        "latencyMs",
+        "createdAt"
+      ]
+    },
+    "AutoRestockSchedule": {
+      "title": "AutoRestockSchedule",
+      "description": "Recurring monthly auto-restock schedule derived from active B2B blend consumption.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Schedule document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable schedule title.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "establishmentName": {
+          "type": "string",
+          "description": "Establishment receiving monthly restock shipments.",
+          "minLength": 1,
+          "maxLength": 150
+        },
+        "dayOfMonth": {
+          "type": "number",
+          "description": "Day of the month for scheduled dispatch (1 to 28)."
+        },
+        "coverDays": {
+          "type": "number",
+          "enum": [30, 45, 60],
+          "description": "Target stock coverage window in days."
+        },
+        "blendNames": {
+          "type": "array",
+          "description": "Selected tea blend names (1 to 20 items)."
+        },
+        "totalTins": {
+          "type": "number",
+          "description": "Total estimated 250g tins per recurring shipment (1 to 500)."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the recurring schedule is active."
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["normal", "urgente"],
+          "description": "Order dispatch priority level."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional delivery or purchasing instructions.",
+          "maxLength": 300
+        },
+        "lastRunAt": {
+          "type": "string",
+          "description": "ISO timestamp of the last manual or scheduled execution.",
+          "maxLength": 40
+        },
+        "nextRunDate": {
+          "type": "string",
+          "description": "ISO date (YYYY-MM-DD) of the next scheduled dispatch.",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "ownerId",
+        "name",
+        "establishmentName",
+        "dayOfMonth",
+        "coverDays",
+        "blendNames",
+        "totalTins",
+        "enabled",
+        "priority",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1547,6 +1848,10 @@
       "schema": { "$ref": "#/entities/StockReplenishmentOrder" },
       "description": "B2B partner stock replenishment orders and fulfillment statuses scoped to ownerId == request.auth.uid."
     },
+    "/auto_restock_schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/AutoRestockSchedule" },
+      "description": "Owner-scoped recurring monthly auto-restock schedules derived from active tea blend consumption."
+    },
     "/push_subscriptions/{userId}": {
       "schema": { "$ref": "#/entities/PartnerPushSubscription" },
       "description": "Firebase Cloud Messaging opt-in state, topic preferences, and device token isolated per verified partner {userId}."
@@ -1574,6 +1879,14 @@
     "/shared_propostas/{shareId}": {
       "schema": { "$ref": "#/entities/SharedPropostaB2B" },
       "description": "Unguessable capability-URL proposal snapshots allowing external restaurant owners or purchasing managers to review terms and submit PO approval, revision requests, or declines."
+    },
+    "/supplier_webhooks/{webhookId}": {
+      "schema": { "$ref": "#/entities/SupplierWebhook" },
+      "description": "Configured outbound HTTPS webhook endpoints for alerting suppliers when B2B tea curation proposals are approved."
+    },
+    "/webhook_deliveries/{deliveryId}": {
+      "schema": { "$ref": "#/entities/WebhookDeliveryLog" },
+      "description": "Immutable audit trail of outbound supplier webhook delivery attempts."
     }
   }
 }
