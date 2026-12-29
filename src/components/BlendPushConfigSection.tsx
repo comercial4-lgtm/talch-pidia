@@ -1334,28 +1334,39 @@ export default function BlendPushConfigSection({
 
       {/* Per-Blend Interactive Cards Grid */}
       {visibleBlends.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2]/60 dark:bg-[#221C17]/40 p-8 text-center space-y-2">
-          <Leaf className="w-6 h-6 text-[#C68A36] mx-auto" />
-          <p className="text-xs font-bold text-[#1E1B18] dark:text-[#FAF8F5]">
-            {localize(
-              'Nenhum blend encontrado para este filtro',
-              'No blends matched this filter',
-              'Sin blends para este filtro'
-            )}
-          </p>
+        <div className="talcha-empty-state rounded-2xl border border-dashed border-[#D9C8B0] dark:border-[#3A3027] bg-[#FAF7F2]/75 dark:bg-[#1D1813] py-10 px-5 text-center space-y-3.5">
+          <div className="talcha-empty-icon w-12 h-12 rounded-2xl bg-white dark:bg-[#26201A] border border-[#E5DACB] dark:border-[#3B3229] shadow-sm flex items-center justify-center mx-auto text-[#C68A36]">
+            <Leaf className="w-5 h-5" />
+          </div>
+          <div className="space-y-1 max-w-md mx-auto">
+            <p className="font-serif-editorial text-base font-bold text-[#1E1B18] dark:text-[#FAF8F5]">
+              {localize(
+                'Nenhum blend encontrado para este filtro',
+                'No blends matched this filter',
+                'Sin blends para este filtro'
+              )}
+            </p>
+            <p className="text-xs text-[#6E6659] dark:text-[#A89E90]">
+              {localize(
+                'Limpe a busca ou altere o escopo para configurar alertas de reposição e sazonalidade.',
+                'Clear the search or switch scope to configure replenishment and seasonal alerts.',
+                'Limpia la búsqueda o cambia el filtro para configurar alertas.'
+              )}
+            </p>
+          </div>
           <button
             type="button"
             onClick={() => {
               setSearchQuery('');
               setScopeFilter('all');
             }}
-            className="text-xs font-bold text-[#8B2635] dark:text-[#E88E9B] underline cursor-pointer"
+            className="talcha-tactile inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#171310] hover:border-[#8B2635] text-xs font-semibold text-[#8B2635] dark:text-[#E88E9B] cursor-pointer"
           >
             {localize('Mostrar todos os blends', 'Show all blends', 'Mostrar todos')}
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <div className="talcha-panel-enter grid grid-cols-1 xl:grid-cols-2 gap-4">
           {visibleBlends.map((entry) => {
             const rule = getRuleForBlend(entry);
             const cloudDoc = cloudLembretesByBlend.get(entry.blendId);
@@ -1366,7 +1377,7 @@ export default function BlendPushConfigSection({
               <article
                 key={entry.blendId}
                 id={`blend-push-card-${entry.blendId}`}
-                className="rounded-2xl border border-[#E5DACB] dark:border-[#352C23] bg-[#FAF7F2]/55 dark:bg-[#15120F] p-4 space-y-3.5 transition-colors hover:border-[#C68A36]/70"
+                className="talcha-card-lift rounded-2xl border border-[#E5DACB] dark:border-[#352C23] bg-[#FAF7F2]/55 dark:bg-[#15120F] p-4 space-y-3.5 hover:border-[#C68A36]/70"
               >
                 {/* Blend Card Header */}
                 <div className="flex items-start justify-between gap-3">

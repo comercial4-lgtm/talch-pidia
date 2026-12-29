@@ -59,6 +59,10 @@ import LowStockAlertBanner from './components/LowStockAlertBanner';
 import AutoRestockScheduleCard from './components/AutoRestockScheduleCard';
 import QrTableMenuModal from './components/QrTableMenuModal';
 import { dispatchSupplierWebhookEvent, fetchSupplierWebhooks } from './services/supplierWebhooksService';
+import {
+  fetchAutomationStatus,
+  scheduleAutomationRulesAutoSync,
+} from './services/automationSchedulerService';
 
 function makeDashLazyComp<P = any>(
   slug: string,
@@ -654,6 +658,34 @@ function DashboardEstabelecimentoInner({
   const [webhooksSubTab, setWebhooksSubTab] = useState<
     'config' | 'automacao' | 'endpoints' | 'diagnostics' | 'simulator'
   >('config');
+  const [pedidosSubTab, setPedidosSubTab] = useState<
+    'historico' | 'agendas' | 'estoque'
+  >('historico');
+  const [lembretesSubTab, setLembretesSubTabState] = useState<
+    'calendario' | 'agendamento' | 'blends' | 'push'
+  >(() => {
+    try {
+      const saved = localStorage.getItem('talcha_lembretes_subtab_v1');
+      if (
+        saved === 'calendario' ||
+        saved === 'agendamento' ||
+        saved === 'blends' ||
+        saved === 'push'
+      ) {
+        return saved;
+      }
+    } catch {}
+    return 'calendario';
+  });
+  const setLembretesSubTab = useCallback(
+    (next: 'calendario' | 'agendamento' | 'blends' | 'push') => {
+      setLembretesSubTabState(next);
+      try {
+        localStorage.setItem('talcha_lembretes_subtab_v1', next);
+      } catch {}
+    },
+    []
+  );
   const [showOverviewAnalytics, setShowOverviewAnalytics] = useState<boolean>(() => {
     try {
       return localStorage.getItem('talcha_overview_analytics_open_v1') === '1';
@@ -676,22 +708,71 @@ function DashboardEstabelecimentoInner({
     setLowStockCount(total);
     setCriticalStockCount(critical);
   }, []);
-  useEffect(() => {
+  const [failedDeliveriesCount, setFailedDeliveriesCount] = useState<number>(0);
+  const [failedAutomationRun, setFailedAutomationRun] = useState<{
+    id: string;
+    status: string;
+    summary: string;
+  } | null>(null);
+  const [failureBannerDismissed, setFailureBannerDismissed] = useState<boolean>(false);
+
+  const refreshWebhookAndAutomationHealth = useCallback(async () => {
     const activeUid = firebaseUser?.uid || user?.uid;
     if (!activeUid) {
       setWebhooksCount(0);
+      setFailedDeliveriesCount(0);
+      setFailedAutomationRun(null);
       return;
     }
-    let cancelled = false;
-    fetchSupplierWebhooks()
-      .then((res) => {
-        if (!cancelled && res.ok) setWebhooksCount(res.webhooks.length);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+    const [whRes, autoRes] = await Promise.all([
+      fetchSupplierWebhooks().catch(() => ({ ok: false as const, webhooks: [], deliveries: [] })),
+      fetchAutomationStatus().catch(() => ({ ok: false as const, runs: [] })),
+    ]);
+    if (whRes.ok) {
+      setWebhooksCount(whRes.webhooks.length);
+      const failed = whRes.deliveries.filter((d) => d.status === 'failed').length;
+      setFailedDeliveriesCount(failed);
+    }
+    if (autoRes.ok && Array.isArray(autoRes.runs)) {
+      const latestReal = autoRes.runs.find((r) => !r.dryRun);
+      if (latestReal && (latestReal.status === 'failed' || latestReal.status === 'partial')) {
+        setFailedAutomationRun({
+          id: latestReal.id,
+          status: latestReal.status,
+          summary: latestReal.summary || '',
+        });
+      } else {
+        setFailedAutomationRun(null);
+      }
+    }
   }, [firebaseUser?.uid, user?.uid]);
+
+  useEffect(() => {
+    void refreshWebhookAndAutomationHealth();
+  }, [refreshWebhookAndAutomationHealth]);
+
+  useEffect(() => {
+    const activeUid = firebaseUser?.uid || user?.uid;
+    const isVerified = Boolean(firebaseUser?.emailVerified);
+    const isAdminUser = user?.role === 'admin';
+    const onDispatched = () => {
+      setFailureBannerDismissed(false);
+      void refreshWebhookAndAutomationHealth();
+    };
+    const onRulesDirty = () => {
+      scheduleAutomationRulesAutoSync({
+        uid: activeUid,
+        emailVerified: isVerified,
+        isAdmin: isAdminUser,
+      });
+    };
+    window.addEventListener('talcha_webhook_dispatched', onDispatched);
+    window.addEventListener('talcha_automation_rules_dirty', onRulesDirty);
+    return () => {
+      window.removeEventListener('talcha_webhook_dispatched', onDispatched);
+      window.removeEventListener('talcha_automation_rules_dirty', onRulesDirty);
+    };
+  }, [firebaseUser?.uid, firebaseUser?.emailVerified, user?.uid, user?.role, refreshWebhookAndAutomationHealth]);
   const [cartas, setCartas] = useState<SavedCartaItem[]>([]);
   const [starterTemplates, setStarterTemplates] = useState<SavedCartaItem[]>([]);
   const [proposals, setProposals] = useState<CommercialProposalItem[]>([]);
@@ -3815,6 +3896,70 @@ function DashboardEstabelecimentoInner({
         </div>
       </div>
 
+      {/* ── Discreet failure alert banner for webhook deliveries or auto-runs ── */}
+      {!failureBannerDismissed &&
+        (failedDeliveriesCount > 0 || failedAutomationRun !== null) && (
+          <div
+            id="automation-failure-banner"
+            role="status"
+            className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/90 dark:bg-amber-950/35 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="truncate">
+                {failedDeliveriesCount > 0 && failedAutomationRun
+                  ? localize(
+                      `${failedDeliveriesCount} entrega(s) de webhook com falha e última execução automática (${failedAutomationRun.status === 'failed' ? 'falha' : 'parcial'}).`,
+                      `${failedDeliveriesCount} failed webhook delivery(ies) and latest auto-run (${failedAutomationRun.status}).`,
+                      `${failedDeliveriesCount} entrega(s) fallida(s) y última ejecución (${failedAutomationRun.status}).`
+                    )
+                  : failedDeliveriesCount > 0
+                    ? localize(
+                        `${failedDeliveriesCount} entrega(s) de webhook falharam recentemente.`,
+                        `${failedDeliveriesCount} webhook delivery(ies) failed recently.`,
+                        `${failedDeliveriesCount} entrega(s) de webhook fallaron recientemente.`
+                      )
+                    : localize(
+                        `Última execução automática terminou com status "${failedAutomationRun?.status === 'failed' ? 'falha' : 'parcial'}".`,
+                        `Latest auto-run finished with status "${failedAutomationRun?.status}".`,
+                        `La última ejecución automática terminó con estado "${failedAutomationRun?.status}".`
+                      )}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setWebhooksSubTab(failedDeliveriesCount > 0 ? 'diagnostics' : 'automacao');
+                  setActiveTab('webhooks');
+                  setTimeout(() => {
+                    const el = document.getElementById(
+                      failedDeliveriesCount > 0
+                        ? 'webhook-restock-diagnostics-panel'
+                        : 'automation-scheduler-panel'
+                    );
+                    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }, 80);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-amber-800 hover:bg-amber-900 dark:bg-amber-700 dark:hover:bg-amber-600 px-3 py-1.5 text-[11px] font-semibold text-white transition cursor-pointer"
+              >
+                <span>
+                  {localize('Ver falhas & reenviar', 'Review & retry', 'Ver fallos y reenviar')}
+                </span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                aria-label={localize('Fechar aviso', 'Dismiss alert', 'Cerrar aviso')}
+                onClick={() => setFailureBannerDismissed(true)}
+                className="p-1 rounded-lg text-amber-700 dark:text-amber-300 hover:bg-amber-200/60 dark:hover:bg-amber-900/40 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
       {/* ── Instant Global Search Results Dock (Shown immediately under top search bar when searching on Overview/other tabs) ── */}
       {globalSearchQuery.trim() !== '' &&
         activeTab !== 'pedidos' &&
@@ -4517,39 +4662,230 @@ function DashboardEstabelecimentoInner({
       )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {/* FIREBASE CLOUD MESSAGING: ALERTAS PUSH DE ESTOQUE & NOVOS BLENDS      */}
+      {/* CENTRAL DE LEMBRETES & ALERTAS SAZONAIS (SUB-ABAS LIMPAS)             */}
       {/* ───────────────────────────────────────────────────────────────────── */}
       {activeTab === 'lembretes' && (
-        <FcmPushAlertsCard
-          uid={firebaseUser?.uid || user?.uid}
-          language={language}
-          onStatusFeedback={showFeedback}
-        />
-      )}
+        <section
+          id="lembretes-hub"
+          className="rounded-3xl border border-[#EDE3D5] dark:border-[#322921] bg-white dark:bg-[#1A1612] shadow-sm overflow-hidden"
+        >
+          {/* Unified Header */}
+          <div className="bg-gradient-to-r from-[#2f1c1d] via-[#3d2527] to-[#2f1c1d] px-5 py-4 sm:px-6 sm:py-5 text-[#faf6f0]">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <div className="space-y-1">
+                <h3 className="font-serif text-xl sm:text-2xl font-medium tracking-tight text-white">
+                  {localize(
+                    'Lembretes & Alertas Sazonais',
+                    'Reminders & Seasonal Alerts',
+                    'Recordatorios y Alertas Estacionales'
+                  )}
+                </h3>
+                <p className="text-xs text-[#ebd5a7]">
+                  {localize(
+                    'Organize calendário sazonal, agendamentos mensais, regras por blend e notificações push em um só lugar.',
+                    'Manage seasonal calendar, monthly schedules, blend rules and push alerts in one place.',
+                    'Organiza calendario estacional, agendas mensuales, reglas por blend y alertas push en un solo lugar.'
+                  )}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLembretesSubTab('agendamento')}
+                  className="talcha-tactile inline-flex items-center gap-1.5 rounded-xl bg-[#c9a86a] hover:bg-[#d4b67c] px-3.5 py-2 text-xs font-semibold text-[#231415] shadow-sm cursor-pointer"
+                >
+                  <span>{localize('Agendar Lembrete', 'Schedule Reminder', 'Agendar Recordatorio')}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
 
-      {/* ───────────────────────────────────────────────────────────────────── */}
-      {/* SEÇÃO DEDICADA: PUSH POR BLEND SELECIONADO (REPOSIÇÃO & SAZONAL)      */}
-      {/* ───────────────────────────────────────────────────────────────────── */}
-      {activeTab === 'lembretes' && (
-        <BlendPushConfigSection
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          isAdmin={user?.role === 'admin'}
-          cartas={cartas}
-          catalogProducts={catalogProducts}
-          resolveCartaBlends={resolveCartaBlends}
-          establishmentName={establishmentTitle}
-          language={language}
-          compact={false}
-          onOpenDedicatedTab={() => {
-            setActiveTab('lembretes');
-            setTimeout(() => {
-              const target = document.getElementById('blend-push-config-section');
-              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }, 80);
-          }}
-          onStatusFeedback={showFeedback}
-        />
+          {/* Sub-tab Bar + Subtle Cross-Links */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EDE3D5] dark:border-[#2E261F] bg-[#FAF7F2] dark:bg-[#1E1914] px-4 py-2.5 sm:px-6">
+            <div
+              role="tablist"
+              aria-label={localize('Sub-abas de Lembretes', 'Reminders sub-tabs', 'Sub-pestañas de Recordatorios')}
+              className="flex flex-wrap items-center gap-1.5"
+              onKeyDown={(e) => {
+                const order: Array<'calendario' | 'agendamento' | 'blends' | 'push'> = [
+                  'calendario',
+                  'agendamento',
+                  'blends',
+                  'push',
+                ];
+                const idx = order.indexOf(lembretesSubTab);
+                if (e.key === 'ArrowRight') {
+                  e.preventDefault();
+                  setLembretesSubTab(order[(idx + 1) % order.length]);
+                } else if (e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  setLembretesSubTab(order[(idx - 1 + order.length) % order.length]);
+                } else if (e.key === 'Home') {
+                  e.preventDefault();
+                  setLembretesSubTab(order[0]);
+                } else if (e.key === 'End') {
+                  e.preventDefault();
+                  setLembretesSubTab(order[order.length - 1]);
+                }
+              }}
+            >
+              {(
+                [
+                  {
+                    id: 'calendario' as const,
+                    label: localize('Calendário Sazonal', 'Seasonal Calendar', 'Calendario Estacional'),
+                  },
+                  {
+                    id: 'agendamento' as const,
+                    label: localize('Agendamento Mensal', 'Monthly Schedule', 'Agenda Mensual'),
+                  },
+                  {
+                    id: 'blends' as const,
+                    label: localize('Regras por Blend', 'Blend Rules', 'Reglas por Blend'),
+                  },
+                  {
+                    id: 'push' as const,
+                    label: localize('Alertas Push', 'Push Alerts', 'Alertas Push'),
+                  },
+                ] as Array<{ id: 'calendario' | 'agendamento' | 'blends' | 'push'; label: string }>
+              ).map((tab) => {
+                const active = lembretesSubTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    id={`lembretes-tab-${tab.id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    aria-controls={`lembretes-panel-${tab.id}`}
+                    tabIndex={active ? 0 : -1}
+                    onClick={() => setLembretesSubTab(tab.id)}
+                    className={`talcha-tab-pill inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                      active
+                        ? 'bg-[#2f1c1d] text-[#faf6f0] shadow-sm'
+                        : 'bg-white dark:bg-[#171310] text-[#5C564D] dark:text-[#C2B8AA] border border-[#E3D6C5] dark:border-[#352C23] hover:border-[#8B2635]'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setWebhooksSubTab('config');
+                  setActiveTab('webhooks');
+                }}
+                className="talcha-tactile inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#5C564D] dark:text-[#C2B8AA] hover:text-[#8B2635] hover:bg-white/70 dark:hover:bg-[#241E19] cursor-pointer"
+              >
+                <span>{localize('Webhooks', 'Webhooks', 'Webhooks')}</span>
+                <ArrowUpRight className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWebhooksSubTab('automacao');
+                  setActiveTab('webhooks');
+                }}
+                className="talcha-tactile inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#5C564D] dark:text-[#C2B8AA] hover:text-[#8B2635] hover:bg-white/70 dark:hover:bg-[#241E19] cursor-pointer"
+              >
+                <span>{localize('Automação', 'Scheduler', 'Automatización')}</span>
+                <ArrowUpRight className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('pedidos')}
+                className="talcha-tactile inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#5C564D] dark:text-[#C2B8AA] hover:text-[#8B2635] hover:bg-white/70 dark:hover:bg-[#241E19] cursor-pointer"
+              >
+                <span>{localize('Pedidos', 'Orders', 'Pedidos')}</span>
+                <ArrowUpRight className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+
+          {/* Active Sub-View Content */}
+          <div
+            key={`lembretes-panel-${lembretesSubTab}`}
+            id={`lembretes-panel-${lembretesSubTab}`}
+            role="tabpanel"
+            aria-labelledby={`lembretes-tab-${lembretesSubTab}`}
+            className="talcha-panel-enter p-4 sm:p-6"
+          >
+            {lembretesSubTab === 'calendario' && (
+              <CalendarioSazonalBlendsDashboard
+                uid={firebaseUser?.uid || user?.uid}
+                emailVerified={Boolean(firebaseUser?.emailVerified)}
+                isAdmin={user?.role === 'admin'}
+                cartas={cartas}
+                catalogProducts={catalogProducts}
+                resolveCartaBlends={resolveCartaBlends}
+                establishmentName={establishmentTitle}
+                loading={loading}
+                language={language}
+                onStatusFeedback={showFeedback}
+                onOpenCarta={() => onOpenCarta()}
+                onJumpToReminderScheduler={(blendId: string, blendName: string) => {
+                  setLembretesSubTab('agendamento');
+                  setTimeout(() => {
+                    window.dispatchEvent(
+                      new CustomEvent('talcha_prefill_seasonal_reminder', {
+                        detail: { blendId, blendName },
+                      })
+                    );
+                    const targetEl = document.getElementById('seasonal-push-scheduler-section');
+                    if (targetEl) {
+                      targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }
+                  }, 120);
+                }}
+              />
+            )}
+
+            {lembretesSubTab === 'agendamento' && (
+              <SeasonalPushSchedulerCard
+                uid={firebaseUser?.uid || user?.uid}
+                emailVerified={Boolean(firebaseUser?.emailVerified)}
+                isAdmin={user?.role === 'admin'}
+                establishmentName={establishmentTitle}
+                catalogProducts={catalogProducts}
+                language={language}
+                compact={false}
+                onStatusFeedback={showFeedback}
+              />
+            )}
+
+            {lembretesSubTab === 'blends' && (
+              <BlendPushConfigSection
+                uid={firebaseUser?.uid || user?.uid}
+                emailVerified={Boolean(firebaseUser?.emailVerified)}
+                isAdmin={user?.role === 'admin'}
+                cartas={cartas}
+                catalogProducts={catalogProducts}
+                resolveCartaBlends={resolveCartaBlends}
+                establishmentName={establishmentTitle}
+                language={language}
+                compact={false}
+                onOpenDedicatedTab={() => {
+                  setLembretesSubTab('blends');
+                  setActiveTab('lembretes');
+                }}
+                onStatusFeedback={showFeedback}
+              />
+            )}
+
+            {lembretesSubTab === 'push' && (
+              <FcmPushAlertsCard
+                uid={firebaseUser?.uid || user?.uid}
+                language={language}
+                onStatusFeedback={showFeedback}
+              />
+            )}
+          </div>
+        </section>
       )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
@@ -4620,301 +4956,360 @@ function DashboardEstabelecimentoInner({
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* PAINEL INTERATIVO: ALERTAS SAZONAIS & REPOSIÇÃO VIA WEBHOOK           */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {((activeTab === 'webhooks' && webhooksSubTab === 'config') ||
-        activeTab === 'lembretes') && (
-        <SeasonalRestockWebhookPanel
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          isAdmin={user?.role === 'admin'}
-          cartas={cartas}
-          catalogProducts={catalogProducts}
-          resolveCartaBlends={resolveCartaBlends}
-          establishmentName={establishmentTitle}
-          language={language}
-          compact={false}
-          onOpenWebhooksTab={() => {
-            setWebhooksSubTab('config');
-            setActiveTab('webhooks');
-            setTimeout(() => {
-              const target = document.getElementById('seasonal-restock-webhook-panel');
-              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }, 80);
-          }}
-          onStatusFeedback={showFeedback}
-        />
+      {activeTab === 'webhooks' && webhooksSubTab === 'config' && (
+        <div key="webhooks-panel-config" className="talcha-panel-enter">
+          <SeasonalRestockWebhookPanel
+            uid={firebaseUser?.uid || user?.uid}
+            emailVerified={Boolean(firebaseUser?.emailVerified)}
+            isAdmin={user?.role === 'admin'}
+            cartas={cartas}
+            catalogProducts={catalogProducts}
+            resolveCartaBlends={resolveCartaBlends}
+            establishmentName={establishmentTitle}
+            language={language}
+            compact={false}
+            onOpenWebhooksTab={() => {
+              setWebhooksSubTab('config');
+              setActiveTab('webhooks');
+              setTimeout(() => {
+                const target = document.getElementById('seasonal-restock-webhook-panel');
+                if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 80);
+            }}
+            onStatusFeedback={showFeedback}
+          />
+        </div>
       )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* ROTINA AUTOMÁTICA NO SERVIDOR & LOG NO FIRESTORE (/automation_runs)   */}
       {/* ───────────────────────────────────────────────────────────────────── */}
       {activeTab === 'webhooks' && webhooksSubTab === 'automacao' && (
-        <AutomationSchedulerPanel
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          isAdmin={user?.role === 'admin'}
-          establishmentName={establishmentTitle}
-          language={language}
-          onStatusFeedback={showFeedback}
-        />
+        <div key="webhooks-panel-automacao" className="talcha-panel-enter">
+          <AutomationSchedulerPanel
+            uid={firebaseUser?.uid || user?.uid}
+            emailVerified={Boolean(firebaseUser?.emailVerified)}
+            isAdmin={user?.role === 'admin'}
+            establishmentName={establishmentTitle}
+            language={language}
+            onStatusFeedback={showFeedback}
+          />
+        </div>
       )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* MONITOR DE STATUS & TESTES: WEBHOOKS & REABASTECIMENTO (FIRESTORE)    */}
       {/* ───────────────────────────────────────────────────────────────────── */}
       {activeTab === 'webhooks' && webhooksSubTab === 'diagnostics' && (
-        <WebhookRestockDiagnosticsPanel
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          isAdmin={user?.role === 'admin'}
-          establishmentName={establishmentTitle}
-          language={language}
-          compact={false}
-          onOpenWebhooksTab={() => {
-            setWebhooksSubTab('config');
-            setActiveTab('webhooks');
-          }}
-          onStatusFeedback={showFeedback}
-        />
+        <div key="webhooks-panel-diagnostics" className="talcha-panel-enter">
+          <WebhookRestockDiagnosticsPanel
+            uid={firebaseUser?.uid || user?.uid}
+            emailVerified={Boolean(firebaseUser?.emailVerified)}
+            isAdmin={user?.role === 'admin'}
+            establishmentName={establishmentTitle}
+            language={language}
+            compact={false}
+            onOpenWebhooksTab={() => {
+              setWebhooksSubTab('config');
+              setActiveTab('webhooks');
+            }}
+            onStatusFeedback={showFeedback}
+          />
+        </div>
       )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* SIMULADOR DE PAYLOAD JSON: REABASTECIMENTO AUTOMÁTICO & FIRESTORE     */}
       {/* ───────────────────────────────────────────────────────────────────── */}
       {activeTab === 'webhooks' && webhooksSubTab === 'simulator' && (
-        <WebhookPayloadSimulatorPanel
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          isAdmin={user?.role === 'admin'}
-          establishmentName={establishmentTitle}
-          language={language}
-          compact={false}
-          onOpenWebhooksTab={() => {
-            setWebhooksSubTab('config');
-            setActiveTab('webhooks');
-          }}
-          onStatusFeedback={showFeedback}
-        />
+        <div key="webhooks-panel-simulator" className="talcha-panel-enter">
+          <WebhookPayloadSimulatorPanel
+            uid={firebaseUser?.uid || user?.uid}
+            emailVerified={Boolean(firebaseUser?.emailVerified)}
+            isAdmin={user?.role === 'admin'}
+            establishmentName={establishmentTitle}
+            language={language}
+            compact={false}
+            onOpenWebhooksTab={() => {
+              setWebhooksSubTab('config');
+              setActiveTab('webhooks');
+            }}
+            onStatusFeedback={showFeedback}
+          />
+        </div>
       )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* WEBHOOKS EM TEMPO REAL PARA FORNECEDORES (/supplier_webhooks)         */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {(activeTab === 'propostas' ||
-        (activeTab === 'webhooks' && webhooksSubTab === 'endpoints')) && (
-        <SupplierWebhooksCard
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          establishmentName={establishmentTitle}
-          language={language}
-          compact={activeTab !== 'webhooks'}
-          dedicated={activeTab === 'webhooks' && webhooksSubTab === 'endpoints'}
-          onOpenDedicatedTab={() => {
-            setWebhooksSubTab('endpoints');
-            setActiveTab('webhooks');
-          }}
-          onWebhooksCountChange={setWebhooksCount}
-          onStatusFeedback={showFeedback}
-        />
+      {activeTab === 'webhooks' && webhooksSubTab === 'endpoints' && (
+        <div key="webhooks-panel-endpoints" className="talcha-panel-enter">
+          <SupplierWebhooksCard
+            uid={firebaseUser?.uid || user?.uid}
+            emailVerified={Boolean(firebaseUser?.emailVerified)}
+            establishmentName={establishmentTitle}
+            language={language}
+            compact={false}
+            dedicated={true}
+            onOpenDedicatedTab={() => {
+              setWebhooksSubTab('endpoints');
+              setActiveTab('webhooks');
+            }}
+            onWebhooksCountChange={setWebhooksCount}
+            onStatusFeedback={showFeedback}
+          />
+        </div>
       )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {/* CALENDÁRIO SAZONAL DE BLENDS SELECIONADOS (PRIORIDADE & ATRAÇÃO B2B)  */}
+      {/* CENTRAL UNIFICADA DE REABASTECIMENTO B2B (ABA PEDIDOS)                */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {activeTab === 'lembretes' && (
-        <CalendarioSazonalBlendsDashboard
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          isAdmin={user?.role === 'admin'}
-          cartas={cartas}
-          catalogProducts={catalogProducts}
-          resolveCartaBlends={resolveCartaBlends}
-          establishmentName={establishmentTitle}
-          loading={loading}
-          language={language}
-          onStatusFeedback={showFeedback}
-          onOpenCarta={() => onOpenCarta()}
-          onJumpToReminderScheduler={(blendId: string, blendName: string) => {
-            window.dispatchEvent(
-              new CustomEvent('talcha_prefill_seasonal_reminder', {
-                detail: { blendId, blendName },
-              })
-            );
-            const targetEl = document.getElementById('seasonal-push-scheduler-section');
-            if (targetEl) {
-              targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }
-          }}
-        />
-      )}
+      {activeTab === 'pedidos' && (() => {
+        const hasApprovedToConvert = propostasB2BList.some(
+          (p) => p.status === 'aprovada' && !p.orderId
+        );
+        return (
+          <section
+            id="pedidos-replenishment-hub"
+            className="rounded-3xl border border-[#EDE3D5] dark:border-[#322921] bg-white dark:bg-[#1A1612] shadow-sm overflow-hidden"
+          >
+            {/* Unified Header */}
+            <div className="bg-gradient-to-r from-[#2f1c1d] via-[#3d2527] to-[#2f1c1d] px-5 py-4 sm:px-6 sm:py-5 text-[#faf6f0]">
+              <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                <div className="space-y-1">
+                  <h3 className="font-serif text-xl sm:text-2xl font-medium tracking-tight text-white">
+                    {localize(
+                      'Gestão de Reabastecimento B2B',
+                      'B2B Replenishment Hub',
+                      'Gestión de Reabastecimiento B2B'
+                    )}
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#ebd5a7]">
+                    <span className="rounded-full bg-white/10 border border-white/15 px-2.5 py-0.5 tabular-nums">
+                      {totalOrdersCount} {localize('pedido(s)', 'order(s)', 'pedido(s)')}
+                    </span>
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 tabular-nums ${
+                        criticalStockCount > 0
+                          ? 'bg-rose-500/20 border-rose-300/40 text-rose-100'
+                          : lowStockCount > 0
+                            ? 'bg-amber-500/20 border-amber-300/40 text-amber-100'
+                            : 'bg-emerald-500/15 border-emerald-300/30 text-emerald-100'
+                      }`}
+                    >
+                      {lowStockCount > 0
+                        ? localize(
+                            `${lowStockCount} alerta(s) estoque`,
+                            `${lowStockCount} stock alert(s)`,
+                            `${lowStockCount} alerta(s) stock`
+                          )
+                        : localize('Estoque saudável', 'Stock healthy', 'Stock saludable')}
+                    </span>
+                    <span className="rounded-full bg-white/10 border border-white/15 px-2.5 py-0.5 tabular-nums">
+                      {webhooksCount} {localize('webhook(s)', 'webhook(s)', 'webhook(s)')}
+                    </span>
+                  </div>
+                </div>
 
-      {/* ───────────────────────────────────────────────────────────────────── */}
-      {/* FIREBASE SCHEDULER: AGENDAMENTO DE LEMBRETES SAZONAIS (PUSH)          */}
-      {/* ───────────────────────────────────────────────────────────────────── */}
-      {activeTab === 'lembretes' && (
-        <SeasonalPushSchedulerCard
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          isAdmin={user?.role === 'admin'}
-          establishmentName={establishmentTitle}
-          catalogProducts={catalogProducts}
-          language={language}
-          compact={false}
-          onStatusFeedback={showFeedback}
-        />
-      )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openOrderConversionModal(hasApprovedToConvert ? 'convert' : 'tracking')
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#c9a86a] hover:bg-[#d4b67c] px-3.5 py-2 text-xs font-semibold text-[#231415] transition shadow-sm cursor-pointer"
+                  >
+                    <span>
+                      {hasApprovedToConvert
+                        ? localize('Converter Proposta', 'Convert Proposal', 'Convertir Propuesta')
+                        : localize('Registrar / Rastrear', 'Log / Track Order', 'Registrar / Rastrear')}
+                    </span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
 
-      {/* ───────────────────────────────────────────────────────────────────── */}
-      {/* MONITOR DE ESTOQUE + HISTÓRICO DE PEDIDOS (REPOSIÇÃO B2B)             */}
-      {/* ───────────────────────────────────────────────────────────────────── */}
-      {activeTab === 'pedidos' && (
-        <LowStockAlertBanner
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          variant="panel"
-          cartas={cartas}
-          proposals={propostasB2BList}
-          resolveBlendNames={(c) =>
-            resolveCartaBlends(c)
-              .items.map((b: any) => String(b?.name || b?.title || b?.label || '').trim())
-              .filter(Boolean)
-          }
-          establishmentName={establishmentTitle}
-          language={language}
-          onAlertCountChange={handleLowStockAlertChange}
-          onStatusFeedback={showFeedback}
-        />
-      )}
-      {activeTab === 'pedidos' && (
-        <AutoRestockScheduleCard
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          cartas={cartas}
-          proposals={propostasB2BList}
-          resolveBlendNames={(c) =>
-            resolveCartaBlends(c)
-              .items.map((b: any) => String(b?.name || b?.title || b?.label || '').trim())
-              .filter(Boolean)
-          }
-          establishmentName={establishmentTitle}
-          language={language}
-          onStatusFeedback={showFeedback}
-        />
-      )}
-      {activeTab === 'pedidos' && (
-        <WebhookRestockDiagnosticsPanel
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          isAdmin={user?.role === 'admin'}
-          establishmentName={establishmentTitle}
-          language={language}
-          compact
-          onOpenWebhooksTab={() => {
-            setWebhooksSubTab('diagnostics');
-            setActiveTab('webhooks');
-            setTimeout(() => {
-              const target = document.getElementById('webhook-restock-diagnostics-panel');
-              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }, 80);
-          }}
-          onStatusFeedback={showFeedback}
-        />
-      )}
-      {activeTab === 'pedidos' && (
-        <WebhookPayloadSimulatorPanel
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          isAdmin={user?.role === 'admin'}
-          establishmentName={establishmentTitle}
-          language={language}
-          compact
-          onOpenWebhooksTab={() => {
-            setWebhooksSubTab('simulator');
-            setActiveTab('webhooks');
-            setTimeout(() => {
-              const target = document.getElementById('webhook-payload-simulator-panel');
-              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }, 80);
-          }}
-          onStatusFeedback={showFeedback}
-        />
-      )}
-      {activeTab === 'pedidos' && (
-        <SeasonalRestockWebhookPanel
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          isAdmin={user?.role === 'admin'}
-          cartas={cartas}
-          catalogProducts={catalogProducts}
-          resolveCartaBlends={resolveCartaBlends}
-          establishmentName={establishmentTitle}
-          language={language}
-          compact
-          onOpenWebhooksTab={() => {
-            setWebhooksSubTab('config');
-            setActiveTab('webhooks');
-            setTimeout(() => {
-              const target = document.getElementById('seasonal-restock-webhook-panel');
-              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }, 80);
-          }}
-          onStatusFeedback={showFeedback}
-        />
-      )}
-      {activeTab === 'pedidos' && (
-        <FcmPushAlertsCard
-          uid={firebaseUser?.uid || user?.uid}
-          language={language}
-          compact
-          onStatusFeedback={showFeedback}
-        />
-      )}
-      {activeTab === 'pedidos' && (
-        <BlendPushConfigSection
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          isAdmin={user?.role === 'admin'}
-          cartas={cartas}
-          catalogProducts={catalogProducts}
-          resolveCartaBlends={resolveCartaBlends}
-          establishmentName={establishmentTitle}
-          language={language}
-          compact
-          onOpenDedicatedTab={() => {
-            setActiveTab('lembretes');
-            setTimeout(() => {
-              const target = document.getElementById('blend-push-config-section');
-              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }, 80);
-          }}
-          onStatusFeedback={showFeedback}
-        />
-      )}
-      {activeTab === 'pedidos' && (
-        <HistoricoPedidosDashboard
-          uid={firebaseUser?.uid || user?.uid}
-          emailVerified={Boolean(firebaseUser?.emailVerified)}
-          isAdmin={user?.role === 'admin'}
-          establishmentName={establishmentTitle}
-          requesterName={userProfile?.displayName || user?.name || user?.email || 'Parceiro B2B'}
-          language={language}
-          compact={false}
-          loadingParent={loading}
-          externalSearchQuery={globalSearchQuery}
-          onMatchedCountChange={handleOrdersCountChange}
-          onClearExternalSearch={() => handleGlobalSearchChange('')}
-          onStatusFeedback={showFeedback}
-          onOpenConversionModal={() =>
-            openOrderConversionModal(
-              propostasB2BList.some((p) => p.status === 'aprovada' && !p.orderId)
-                ? 'convert'
-                : 'tracking'
-            )
-          }
-          onOpenLeadModal={(interestType: string, recommendedTeaName?: string) =>
-            onOpenLeadModal((interestType as LeadInterestType) || 'proposta', recommendedTeaName)
-          }
-        />
-      )}
+            {/* Clean Sub-tab Bar + Subtle Cross-Links */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EDE3D5] dark:border-[#2E261F] bg-[#FAF7F2] dark:bg-[#1E1914] px-4 py-2.5 sm:px-6">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    {
+                      id: 'historico' as const,
+                      label: localize('Pedidos & Histórico', 'Orders & History', 'Pedidos e Historial'),
+                      count: totalOrdersCount,
+                    },
+                    {
+                      id: 'agendas' as const,
+                      label: localize('Agendas Mensais', 'Monthly Schedules', 'Agendas Mensuales'),
+                    },
+                    {
+                      id: 'estoque' as const,
+                      label: localize('Monitor de Estoque', 'Stock Monitor', 'Monitor de Stock'),
+                      count: lowStockCount > 0 ? lowStockCount : undefined,
+                    },
+                  ] as Array<{ id: 'historico' | 'agendas' | 'estoque'; label: string; count?: number }>
+                ).map((tab) => {
+                  const active = pedidosSubTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setPedidosSubTab(tab.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                        active
+                          ? 'bg-[#2f1c1d] text-[#faf6f0] shadow-sm'
+                          : 'bg-white dark:bg-[#171310] text-[#5C564D] dark:text-[#C2B8AA] border border-[#E3D6C5] dark:border-[#352C23] hover:border-[#8B2635]'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      {typeof tab.count === 'number' && (
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                            active
+                              ? 'bg-white/20 text-white'
+                              : tab.id === 'estoque'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-[#F1E8DB] text-[#5C4041]'
+                          }`}
+                        >
+                          {tab.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWebhooksSubTab('config');
+                    setActiveTab('webhooks');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#5C564D] dark:text-[#C2B8AA] hover:text-[#8B2635] hover:bg-white/70 dark:hover:bg-[#241E19] cursor-pointer transition"
+                >
+                  <span>{localize('Webhooks', 'Webhooks', 'Webhooks')}</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWebhooksSubTab('automacao');
+                    setActiveTab('webhooks');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#5C564D] dark:text-[#C2B8AA] hover:text-[#8B2635] hover:bg-white/70 dark:hover:bg-[#241E19] cursor-pointer transition"
+                >
+                  <span>{localize('Automação', 'Scheduler', 'Automatización')}</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('lembretes')}
+                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#5C564D] dark:text-[#C2B8AA] hover:text-[#8B2635] hover:bg-white/70 dark:hover:bg-[#241E19] cursor-pointer transition"
+                >
+                  <span>{localize('Lembretes', 'Alerts', 'Recordatorios')}</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+
+            {/* Active Sub-View Content */}
+            <div key={`pedidos-panel-${pedidosSubTab}`} className="talcha-panel-enter p-4 sm:p-6 space-y-4">
+              {pedidosSubTab === 'historico' && (
+                <>
+                  <LowStockAlertBanner
+                    uid={firebaseUser?.uid || user?.uid}
+                    emailVerified={Boolean(firebaseUser?.emailVerified)}
+                    variant="banner"
+                    cartas={cartas}
+                    proposals={propostasB2BList}
+                    resolveBlendNames={(c) =>
+                      resolveCartaBlends(c)
+                        .items.map((b: any) =>
+                          String(b?.name || b?.title || b?.label || '').trim()
+                        )
+                        .filter(Boolean)
+                    }
+                    establishmentName={establishmentTitle}
+                    language={language}
+                    onAlertCountChange={handleLowStockAlertChange}
+                    onStatusFeedback={showFeedback}
+                  />
+                  <HistoricoPedidosDashboard
+                    uid={firebaseUser?.uid || user?.uid}
+                    emailVerified={Boolean(firebaseUser?.emailVerified)}
+                    isAdmin={user?.role === 'admin'}
+                    establishmentName={establishmentTitle}
+                    requesterName={
+                      userProfile?.displayName || user?.name || user?.email || 'Parceiro B2B'
+                    }
+                    language={language}
+                    compact={false}
+                    loadingParent={loading}
+                    externalSearchQuery={globalSearchQuery}
+                    onMatchedCountChange={handleOrdersCountChange}
+                    onClearExternalSearch={() => handleGlobalSearchChange('')}
+                    onStatusFeedback={showFeedback}
+                    onOpenConversionModal={() =>
+                      openOrderConversionModal(hasApprovedToConvert ? 'convert' : 'tracking')
+                    }
+                    onOpenStockMonitor={() => setPedidosSubTab('estoque')}
+                    onOpenLeadModal={(interestType: string, recommendedTeaName?: string) =>
+                      onOpenLeadModal(
+                        (interestType as LeadInterestType) || 'proposta',
+                        recommendedTeaName
+                      )
+                    }
+                  />
+                </>
+              )}
+
+              {pedidosSubTab === 'agendas' && (
+                <AutoRestockScheduleCard
+                  uid={firebaseUser?.uid || user?.uid}
+                  emailVerified={Boolean(firebaseUser?.emailVerified)}
+                  cartas={cartas}
+                  proposals={propostasB2BList}
+                  resolveBlendNames={(c) =>
+                    resolveCartaBlends(c)
+                      .items.map((b: any) =>
+                        String(b?.name || b?.title || b?.label || '').trim()
+                      )
+                      .filter(Boolean)
+                  }
+                  establishmentName={establishmentTitle}
+                  language={language}
+                  onStatusFeedback={showFeedback}
+                />
+              )}
+
+              {pedidosSubTab === 'estoque' && (
+                <LowStockAlertBanner
+                  uid={firebaseUser?.uid || user?.uid}
+                  emailVerified={Boolean(firebaseUser?.emailVerified)}
+                  variant="panel"
+                  cartas={cartas}
+                  proposals={propostasB2BList}
+                  resolveBlendNames={(c) =>
+                    resolveCartaBlends(c)
+                      .items.map((b: any) =>
+                        String(b?.name || b?.title || b?.label || '').trim()
+                      )
+                      .filter(Boolean)
+                  }
+                  establishmentName={establishmentTitle}
+                  language={language}
+                  onAlertCountChange={handleLowStockAlertChange}
+                  onStatusFeedback={showFeedback}
+                />
+              )}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* CATÁLOGO DE BLENDS DISPONÍVEIS NO DASHBOARD                           */}
@@ -5820,115 +6215,184 @@ function DashboardEstabelecimentoInner({
       {/* ───────────────────────────────────────────────────────────────────── */}
       {activeTab === 'propostas' && (
         <section
+          id="propostas-hub"
           aria-labelledby="heading-status-propostas"
-          className="rounded-2xl bg-white dark:bg-[#1A1613] border border-[#E5DACB] dark:border-[#352C23] p-5 sm:p-6"
+          className="rounded-3xl bg-white dark:bg-[#1A1612] border border-[#EDE3D5] dark:border-[#322921] shadow-sm overflow-hidden"
         >
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#EDE3D5] dark:border-[#2E251D]">
-            <div>
-              <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-widest text-[#C68A36]">
-                <Briefcase className="w-3.5 h-3.5" />
-                <span>{localize('Pipeline B2B · Firestore', 'B2B Pipeline · Firestore', 'Seguimiento B2B')}</span>
-              </div>
-              <h3
-                id="heading-status-propostas"
-                className="font-serif-editorial text-xl sm:text-2xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] mt-0.5"
-              >
-                {localize(
-                  'Acompanhamento das Propostas Comerciais',
-                  'Commercial Proposal Tracking',
-                  'Seguimiento de Propuestas Comerciales'
-                )}
-              </h3>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="relative flex-1 sm:flex-initial min-w-[200px]">
-                <Search className="w-3.5 h-3.5 text-[#8A8072] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="search"
-                  value={proposalSearch}
-                  onChange={(e) => setProposalSearch(e.target.value)}
-                  placeholder={localize('Buscar empresa, carta ou nota...', 'Search company, menu or note...', 'Buscar propuesta...')}
-                  className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#221C17] text-xs text-[#1E1B18] dark:text-[#FAF8F5] placeholder:text-[#8A8072] focus:outline-none focus:border-[#8B2635]"
-                />
+          {/* Unified Header */}
+          <div className="bg-gradient-to-r from-[#2f1c1d] via-[#3d2527] to-[#2f1c1d] px-5 py-4 sm:px-6 sm:py-5 text-[#faf6f0]">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <div className="space-y-1">
+                <h3
+                  id="heading-status-propostas"
+                  className="font-serif text-xl sm:text-2xl font-medium tracking-tight text-white"
+                >
+                  {localize(
+                    'Propostas Comerciais B2B',
+                    'Commercial Proposals B2B',
+                    'Propuestas Comerciales B2B'
+                  )}
+                </h3>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#ebd5a7]">
+                  <span className="rounded-full bg-white/10 border border-white/15 px-2.5 py-0.5 tabular-nums">
+                    {loading ? '…' : proposals.length} {localize('proposta(s)', 'proposal(s)', 'propuesta(s)')}
+                  </span>
+                  <span className="rounded-full bg-white/10 border border-white/15 px-2.5 py-0.5 tabular-nums">
+                    {loading ? '…' : kpis.approvedCount} {localize('aprovada(s)', 'approved', 'aprobada(s)')}
+                  </span>
+                </div>
               </div>
 
-              <select
-                value={proposalStatusFilter}
-                onChange={(e) => setProposalStatusFilter(e.target.value as 'all' | LeadStatus)}
-                aria-label={localize('Filtrar por status da proposta', 'Filter by proposal status', 'Filtrar por estado de propuesta')}
-                className="px-3 py-1.5 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#221C17] text-xs font-medium text-[#1E1B18] dark:text-[#FAF8F5] focus:outline-none focus:border-[#8B2635] cursor-pointer"
+              <button
+                type="button"
+                onClick={() => onOpenLeadModal('proposta')}
+                className="talcha-tactile inline-flex items-center gap-1.5 rounded-xl bg-[#c9a86a] hover:bg-[#d4b67c] px-3.5 py-2 text-xs font-semibold text-[#231415] shadow-sm cursor-pointer shrink-0 self-start lg:self-auto"
               >
-                <option value="all">{localize('Todos os status', 'All statuses', 'Todos los estados')} ({proposals.length})</option>
-                <option value="novo">{localize('Pendente', 'Pending', 'Pendiente')} ({kpis.pendingCount})</option>
-                <option value="em_atendimento">{localize('Em Análise', 'Under Review', 'En Análisis')} ({kpis.inReviewCount})</option>
-                <option value="concluido">{localize('Aprovada', 'Approved', 'Aprobada')} ({kpis.approvedCount})</option>
-              </select>
-
-              <select
-                value={proposalTypeFilter}
-                onChange={(e) => setProposalTypeFilter(e.target.value as any)}
-                aria-label={localize('Filtrar por tipo', 'Filter by type', 'Filtrar por tipo')}
-                className="px-3 py-1.5 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#221C17] text-xs font-medium text-[#1E1B18] dark:text-[#FAF8F5] focus:outline-none focus:border-[#8B2635] cursor-pointer"
-              >
-                <option value="all">{localize('Todos os interesses', 'All request types', 'Todos los tipos')}</option>
-                <option value="proposta">{localize('Proposta B2B', 'Commercial Proposal', 'Propuesta B2B')}</option>
-                <option value="experimentar">{localize('Amostras & Degustação', 'Tasting & Samples', 'Muestras')}</option>
-                <option value="carta">{localize('Curadoria de Carta', 'Menu Curation', 'Carta de Té')}</option>
-                <option value="especialista">{localize('Especialista Sommelier', 'Sommelier Consulting', 'Especialista')}</option>
-                <option value="evento">{localize('Eventos', 'Events', 'Eventos')}</option>
-              </select>
+                <Plus className="w-3.5 h-3.5" />
+                <span>{localize('Nova Proposta B2B', 'New B2B Proposal', 'Nueva Propuesta')}</span>
+              </button>
             </div>
           </div>
 
-          {/* Interactive Filter Controls (Todas | Pendente | Em Análise | Aprovada) */}
-          <div className="pt-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div
-                role="group"
-                aria-label={localize('Filtro de status das propostas comerciais', 'Commercial proposal status filter', 'Filtro de estado')}
-                className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#FAF7F2] dark:bg-[#221C17] border border-[#E5DACB] dark:border-[#352C23]"
-              >
-                {(
-                  [
-                    { id: 'all', label: localize('Todas', 'All', 'Todas'), count: proposals.length },
-                    { id: 'novo', label: localize('Pendente', 'Pending', 'Pendiente'), count: kpis.pendingCount },
-                    { id: 'em_atendimento', label: localize('Em Análise', 'Under Review', 'En Análisis'), count: kpis.inReviewCount },
-                    { id: 'concluido', label: localize('Aprovada', 'Approved', 'Aprobada'), count: kpis.approvedCount },
-                  ] as const
-                ).map((tab) => (
+          {/* Sub-tabs (Status Pipeline) + Subtle Cross-Links */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EDE3D5] dark:border-[#2E261F] bg-[#FAF7F2] dark:bg-[#1E1914] px-4 py-2.5 sm:px-6">
+            <div
+              role="tablist"
+              aria-label={localize('Sub-abas de propostas por status', 'Proposal status sub-tabs', 'Sub-pestañas de propuestas')}
+              className="flex flex-wrap items-center gap-1.5"
+              onKeyDown={(e) => {
+                const order: Array<'all' | LeadStatus> = ['all', 'novo', 'em_atendimento', 'concluido'];
+                const idx = order.indexOf(proposalStatusFilter);
+                if (e.key === 'ArrowRight') {
+                  e.preventDefault();
+                  setProposalStatusFilter(order[(idx + 1) % order.length]);
+                } else if (e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  setProposalStatusFilter(order[(idx - 1 + order.length) % order.length]);
+                } else if (e.key === 'Home') {
+                  e.preventDefault();
+                  setProposalStatusFilter(order[0]);
+                } else if (e.key === 'End') {
+                  e.preventDefault();
+                  setProposalStatusFilter(order[order.length - 1]);
+                }
+              }}
+            >
+              {(
+                [
+                  { id: 'all', label: localize('Todas', 'All', 'Todas'), count: proposals.length },
+                  { id: 'novo', label: localize('Pendentes', 'Pending', 'Pendientes'), count: kpis.pendingCount },
+                  { id: 'em_atendimento', label: localize('Em Análise', 'Under Review', 'En Análisis'), count: kpis.inReviewCount },
+                  { id: 'concluido', label: localize('Aprovadas', 'Approved', 'Aprobadas'), count: kpis.approvedCount },
+                ] as const
+              ).map((tab) => {
+                const active = proposalStatusFilter === tab.id;
+                return (
                   <button
                     key={tab.id}
+                    id={`propostas-tab-${tab.id}`}
                     type="button"
-                    aria-pressed={proposalStatusFilter === tab.id}
+                    role="tab"
+                    aria-selected={active}
+                    aria-controls={`propostas-panel-${tab.id}`}
+                    tabIndex={active ? 0 : -1}
                     onClick={() => setProposalStatusFilter(tab.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
-                      proposalStatusFilter === tab.id
-                        ? 'bg-[#8B2635] text-white'
-                        : 'text-[#5C564D] dark:text-[#C2B8AA] hover:text-[#1E1B18] dark:hover:text-white'
+                    className={`talcha-tab-pill inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-[#2f1c1d] text-[#faf6f0] shadow-sm'
+                        : 'bg-white dark:bg-[#171310] text-[#5C564D] dark:text-[#C2B8AA] border border-[#E3D6C5] dark:border-[#352C23] hover:border-[#8B2635]'
                     }`}
                   >
-                    {tab.label} ({loading ? '…' : tab.count})
+                    <span>{tab.label}</span>
+                    <span
+                      key={`${tab.id}-cnt-${loading ? 'l' : tab.count}-${active ? 'a' : 'i'}`}
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                        active ? 'talcha-count-pop bg-white/20 text-white' : 'bg-[#F1E8DB] text-[#5C4041]'
+                      }`}
+                    >
+                      {loading ? '…' : tab.count}
+                    </span>
                   </button>
-                ))}
-              </div>
-
-              {(proposalStatusFilter !== 'all' || proposalTypeFilter !== 'all' || proposalSearch.trim() !== '') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProposalSearch('');
-                    setProposalStatusFilter('all');
-                    setProposalTypeFilter('all');
-                  }}
-                  className="px-2.5 py-1.5 rounded-xl border border-[#8B2635]/30 bg-[#8B2635]/8 text-xs font-semibold text-[#8B2635] dark:text-[#E88E9B] cursor-pointer whitespace-nowrap"
-                >
-                  {localize('Limpar filtros', 'Clear filters', 'Limpiar filtros')}
-                </button>
-              )}
+                );
+              })}
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('pedidos')}
+                className="talcha-tactile inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#5C564D] dark:text-[#C2B8AA] hover:text-[#8B2635] hover:bg-white/70 dark:hover:bg-[#241E19] cursor-pointer"
+              >
+                <span>{localize('Pedidos', 'Orders', 'Pedidos')}</span>
+                <ArrowUpRight className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWebhooksSubTab('endpoints');
+                  setActiveTab('webhooks');
+                }}
+                className="talcha-tactile inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#5C564D] dark:text-[#C2B8AA] hover:text-[#8B2635] hover:bg-white/70 dark:hover:bg-[#241E19] cursor-pointer"
+              >
+                <span>
+                  {localize('Webhooks', 'Webhooks', 'Webhooks')}
+                  {webhooksCount > 0 ? ` (${webhooksCount})` : ''}
+                </span>
+                <ArrowUpRight className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            key={`propostas-panel-${proposalStatusFilter}`}
+            id={`propostas-panel-${proposalStatusFilter}`}
+            role="tabpanel"
+            aria-labelledby={`propostas-tab-${proposalStatusFilter}`}
+            className="talcha-panel-enter p-4 sm:p-6 space-y-4"
+          >
+            {/* Compact Filter Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5 flex-1">
+                <div className="relative flex-1 sm:flex-initial min-w-[210px]">
+                  <Search className="w-3.5 h-3.5 text-[#8A8072] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={proposalSearch}
+                    onChange={(e) => setProposalSearch(e.target.value)}
+                    placeholder={localize('Buscar empresa, carta ou nota...', 'Search company, menu or note...', 'Buscar propuesta...')}
+                    className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#221C17] text-xs text-[#1E1B18] dark:text-[#FAF8F5] placeholder:text-[#8A8072] focus:outline-none focus:border-[#8B2635]"
+                  />
+                </div>
+
+                <select
+                  value={proposalTypeFilter}
+                  onChange={(e) => setProposalTypeFilter(e.target.value as any)}
+                  aria-label={localize('Filtrar por tipo', 'Filter by type', 'Filtrar por tipo')}
+                  className="px-3 py-1.5 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2] dark:bg-[#221C17] text-xs font-medium text-[#1E1B18] dark:text-[#FAF8F5] focus:outline-none focus:border-[#8B2635] cursor-pointer"
+                >
+                  <option value="all">{localize('Todos os interesses', 'All request types', 'Todos los tipos')}</option>
+                  <option value="proposta">{localize('Proposta B2B', 'Commercial Proposal', 'Propuesta B2B')}</option>
+                  <option value="experimentar">{localize('Amostras & Degustação', 'Tasting & Samples', 'Muestras')}</option>
+                  <option value="carta">{localize('Curadoria de Carta', 'Menu Curation', 'Carta de Té')}</option>
+                  <option value="especialista">{localize('Especialista Sommelier', 'Sommelier Consulting', 'Especialista')}</option>
+                  <option value="evento">{localize('Eventos', 'Events', 'Eventos')}</option>
+                </select>
+
+                {(proposalStatusFilter !== 'all' || proposalTypeFilter !== 'all' || proposalSearch.trim() !== '') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProposalSearch('');
+                      setProposalStatusFilter('all');
+                      setProposalTypeFilter('all');
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl border border-[#8B2635]/30 bg-[#8B2635]/8 text-xs font-semibold text-[#8B2635] dark:text-[#E88E9B] cursor-pointer whitespace-nowrap"
+                  >
+                    {localize('Limpar filtros', 'Clear filters', 'Limpiar filtros')}
+                  </button>
+                )}
+              </div>
+
               <span className="text-[11px] font-medium text-[#6E6659] dark:text-[#A89E90] tabular-nums hidden sm:inline">
                 {loading
                   ? localize('Sincronizando Firestore...', 'Syncing Firestore...', 'Sincronizando Firestore...')
@@ -5938,17 +6402,7 @@ function DashboardEstabelecimentoInner({
                       `Mostrando ${filteredProposals.length} de ${proposals.length}`
                     )}
               </span>
-
-              <button
-                type="button"
-                onClick={() => onOpenLeadModal('proposta')}
-                className="px-3 py-1.5 rounded-xl border border-[#C68A36] text-xs font-semibold text-[#8B2635] dark:text-[#F2C374] hover:bg-[#FAF7F2] dark:hover:bg-[#231D18] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{localize('Nova Proposta B2B', 'New B2B Proposal', 'Nueva Propuesta')}</span>
-              </button>
             </div>
-          </div>
 
           {loading ? (
             <div
@@ -5985,11 +6439,11 @@ function DashboardEstabelecimentoInner({
               ))}
             </div>
           ) : filteredProposals.length === 0 ? (
-            <div className="py-10 text-center space-y-4">
-              <div className="w-12 h-12 rounded-xl bg-[#FAF7F2] dark:bg-[#231D18] border border-[#E5DACB] dark:border-[#352C23] flex items-center justify-center mx-auto text-[#C68A36]">
+            <div className="talcha-empty-state py-11 px-5 text-center rounded-2xl border border-dashed border-[#D9C8B0] dark:border-[#3A3027] bg-[#FAF7F2]/75 dark:bg-[#1D1813] space-y-4">
+              <div className="talcha-empty-icon w-12 h-12 rounded-2xl bg-white dark:bg-[#26201A] border border-[#E5DACB] dark:border-[#3B3229] shadow-sm flex items-center justify-center mx-auto text-[#C68A36]">
                 <Briefcase className="w-5 h-5" />
               </div>
-              <div className="space-y-1 max-w-md mx-auto">
+              <div className="space-y-1.5 max-w-md mx-auto">
                 <h4 className="font-serif-editorial text-lg font-bold text-[#1E1B18] dark:text-[#FAF8F5]">
                   {proposals.length === 0
                     ? localize(
@@ -6003,7 +6457,7 @@ function DashboardEstabelecimentoInner({
                         'Ninguna propuesta coincide con los filtros'
                       )}
                 </h4>
-                <p className="text-xs text-[#6E6659] dark:text-[#A89E90]">
+                <p className="text-xs text-[#6E6659] dark:text-[#A89E90] leading-relaxed">
                   {proposals.length === 0
                     ? localize(
                         'Solicite uma cotação atacado, kit de degustação ou implantação de carta para acompanhar o status (Pendente, Em Análise e Aprovada).',
@@ -6017,28 +6471,40 @@ function DashboardEstabelecimentoInner({
                       )}
                 </p>
               </div>
-              {proposals.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenLeadModal('proposta')}
-                  className="px-4 py-2 rounded-xl bg-[#8B2635] hover:bg-[#721F2B] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{localize('Solicitar Primeira Proposta', 'Request First Proposal', 'Solicitar Primera Propuesta')}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProposalSearch('');
-                    setProposalStatusFilter('all');
-                    setProposalTypeFilter('all');
-                  }}
-                  className="px-4 py-2 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] text-xs font-semibold text-[#1E1B18] dark:text-[#FAF8F5] cursor-pointer"
-                >
-                  {localize('Limpar filtros', 'Clear filters', 'Limpiar filtros')}
-                </button>
-              )}
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {proposals.length === 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onOpenLeadModal('proposta')}
+                      className="talcha-tactile px-4 py-2 rounded-xl bg-[#8B2635] hover:bg-[#721F2B] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{localize('Solicitar Primeira Proposta', 'Request First Proposal', 'Solicitar Primera Propuesta')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('cartas')}
+                      className="talcha-tactile px-4 py-2 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#171310] hover:border-[#8B2635] text-xs font-semibold text-[#1E1B18] dark:text-[#FAF8F5] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>{localize('Abrir Cartas Salvas', 'Open Saved Menus', 'Abrir Cartas')}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProposalSearch('');
+                      setProposalStatusFilter('all');
+                      setProposalTypeFilter('all');
+                    }}
+                    className="talcha-tactile px-4 py-2 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#171310] hover:border-[#8B2635] text-xs font-semibold text-[#1E1B18] dark:text-[#FAF8F5] cursor-pointer"
+                  >
+                    {localize('Limpar filtros', 'Clear filters', 'Limpiar filtros')}
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="space-y-4 pt-5">
@@ -6059,7 +6525,7 @@ function DashboardEstabelecimentoInner({
                 return (
                   <article
                     key={lead.id}
-                    className="rounded-xl border border-[#E5DACB] dark:border-[#352C23] bg-[#FAF7F2]/60 dark:bg-[#211C17] p-4 sm:p-5 space-y-4"
+                    className="talcha-card-lift rounded-xl border border-[#E5DACB] dark:border-[#352C23] bg-[#FAF7F2]/60 dark:bg-[#211C17] hover:border-[#C68A36]/70 p-4 sm:p-5 space-y-4"
                   >
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                       <div className="space-y-1 min-w-0">
@@ -6325,6 +6791,7 @@ function DashboardEstabelecimentoInner({
               })}
             </div>
           )}
+          </div>
         </section>
       )}
 

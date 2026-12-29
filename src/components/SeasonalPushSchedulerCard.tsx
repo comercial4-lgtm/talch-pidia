@@ -1467,9 +1467,9 @@ export default function SeasonalPushSchedulerCard({
                   role="tab"
                   aria-selected={statusFilter === key}
                   onClick={() => setStatusFilter(key)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
+                  className={`talcha-tab-pill px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
                     statusFilter === key
-                      ? 'bg-[#8B2635] text-white'
+                      ? 'bg-[#8B2635] text-white shadow-sm'
                       : 'text-[#5C564D] dark:text-[#C2B8AA] hover:text-[#1E1B18] dark:hover:text-white'
                   }`}
                 >
@@ -1486,25 +1486,44 @@ export default function SeasonalPushSchedulerCard({
         </div>
 
         {filteredReminders.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[#DFD2BF] dark:border-[#3A3027] bg-[#FAF7F2]/40 dark:bg-[#171310] p-6 text-center space-y-1.5">
-            <CalendarClock className="w-6 h-6 mx-auto text-[#C68A36]" />
-            <div className="text-xs font-bold text-[#1E1B18] dark:text-[#FAF8F5]">
-              {localize(
-                'Nenhum lembrete configurado neste filtro',
-                'No reminders in this filter',
-                'Sin recordatorios en este filtro'
-              )}
+          <div
+            key={`reminders-empty-${statusFilter}`}
+            className="talcha-empty-state rounded-2xl border border-dashed border-[#D9C8B0] dark:border-[#3A3027] bg-[#FAF7F2]/75 dark:bg-[#1D1813] py-10 px-5 text-center space-y-3.5"
+          >
+            <div className="talcha-empty-icon w-12 h-12 rounded-2xl bg-white dark:bg-[#26201A] border border-[#E5DACB] dark:border-[#3B3229] shadow-sm flex items-center justify-center mx-auto text-[#C68A36]">
+              <CalendarClock className="w-5 h-5" />
             </div>
-            <p className="text-[11px] text-[#6E6659] dark:text-[#A89E90] max-w-md mx-auto">
-              {localize(
-                'Escolha um blend do catálogo acima e salve um lembrete para ser notificado via Firebase Messaging antes da sazonalidade.',
-                'Select a catalog blend above and save a reminder to receive Firebase Messaging alerts before seasonality.',
-                'Selecciona un blend arriba para configurar alertas push.'
-              )}
-            </p>
+            <div className="space-y-1 max-w-md mx-auto">
+              <div className="font-serif-editorial text-base font-bold text-[#1E1B18] dark:text-[#FAF8F5]">
+                {localize(
+                  'Nenhum lembrete configurado neste filtro',
+                  'No reminders in this filter',
+                  'Sin recordatorios en este filtro'
+                )}
+              </div>
+              <p className="text-xs text-[#6E6659] dark:text-[#A89E90] leading-relaxed">
+                {localize(
+                  'Escolha um blend do catálogo acima e salve um lembrete para receber alertas antes da sazonalidade.',
+                  'Select a catalog blend above and save a reminder to receive alerts before seasonality.',
+                  'Selecciona un blend arriba para configurar alertas push.'
+                )}
+              </p>
+            </div>
+            {statusFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setStatusFilter('all')}
+                className="talcha-tactile inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#171310] hover:border-[#8B2635] text-xs font-semibold text-[#1E1B18] dark:text-[#FAF8F5] cursor-pointer"
+              >
+                <span>{localize('Ver todos os lembretes', 'Show all reminders', 'Ver todos')}</span>
+              </button>
+            )}
           </div>
         ) : (
-          <div className="divide-y divide-[#EDE3D5] dark:divide-[#2E251D] border border-[#E5DACB] dark:border-[#352C23] rounded-lg bg-white dark:bg-[#171310]">
+          <div
+            key={`reminders-list-${statusFilter}`}
+            className="talcha-panel-enter divide-y divide-[#EDE3D5] dark:divide-[#2E251D] border border-[#E5DACB] dark:border-[#352C23] rounded-lg bg-white dark:bg-[#171310]"
+          >
             {filteredReminders.map((item) => {
               const canMutate =
                 isAdmin ||

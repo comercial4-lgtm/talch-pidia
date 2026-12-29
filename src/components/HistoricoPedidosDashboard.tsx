@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import {
@@ -14,6 +14,8 @@ import {
   getDocs,
   getFirestore,
   initializeFirestore,
+  limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -23,6 +25,7 @@ import {
 } from 'firebase/firestore';
 import {
   AlertCircle,
+  ArrowRight,
   Ban,
   Box,
   Calendar,
@@ -118,6 +121,7 @@ export interface HistoricoPedidosDashboardProps {
   onStatusFeedback?: (type: 'success' | 'error', message: string) => void;
   onOpenLeadModal?: (interestType?: string, recommendedTeaName?: string) => void;
   onOpenConversionModal?: () => void;
+  onOpenStockMonitor?: () => void;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -567,6 +571,47 @@ if (typeof globalThis !== 'undefined') {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Fluid SVG Checkmark for Completed Replenishment Orders
+// ─────────────────────────────────────────────────────────────────────────────
+function AnimatedCompletionCheck({
+  fresh = false,
+  sizeClass = 'w-4 h-4',
+}: {
+  fresh?: boolean;
+  sizeClass?: string;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`talcha-check-animate ${fresh ? 'talcha-check-animate--fresh' : ''} ${sizeClass}`}
+    >
+      <span className="talcha-check-ring" />
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        className="w-full h-full"
+        focusable="false"
+      >
+        <circle
+          cx="12"
+          cy="12"
+          r="9.5"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          className="talcha-check-circle"
+        />
+        <path
+          d="M7.6 12.4l3 3.1 6-6.3"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          className="talcha-check-path"
+        />
+      </svg>
+    </span>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Main Component: HistoricoPedidosDashboard
 // ─────────────────────────────────────────────────────────────────────────────
 export default function HistoricoPedidosDashboard({
@@ -583,6 +628,7 @@ export default function HistoricoPedidosDashboard({
   onClearExternalSearch,
   onStatusFeedback,
   onOpenConversionModal,
+  onOpenStockMonitor,
 }: HistoricoPedidosDashboardProps) {
   const localize = useCallback(
     (pt: string, en?: string, es?: string) => {
@@ -613,6 +659,52 @@ export default function HistoricoPedidosDashboard({
   const [statusFilter, setStatusFilter] = useState<'all' | StockReplenishmentStatus>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
+  const [recentlyCompletedIds, setRecentlyCompletedIds] = useState<Record<string, number>>({});
+  const completionTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const prevOrderStatusesRef = useRef<Record<string, StockReplenishmentStatus>>({});
+  const hasSeededStatusesRef = useRef<boolean>(false);
+
+  const triggerCompletionCheck = useCallback((orderId: string) => {
+    const token = Date.now();
+    setRecentlyCompletedIds((prev) => ({ ...prev, [orderId]: token }));
+    const existing = completionTimersRef.current[orderId];
+    if (existing) clearTimeout(existing);
+    completionTimersRef.current[orderId] = setTimeout(() => {
+      setRecentlyCompletedIds((prev) => {
+        if (!(orderId in prev)) return prev;
+        const next = { ...prev };
+        delete next[orderId];
+        return next;
+      });
+      delete completionTimersRef.current[orderId];
+    }, 1800);
+  }, []);
+
+  useEffect(() => {
+    const timers = completionTimersRef.current;
+    return () => {
+      Object.values(timers).forEach((timerId) => clearTimeout(timerId));
+    };
+  }, []);
+
+  useEffect(() => {
+    if (loading) return;
+    const prevMap = prevOrderStatusesRef.current;
+    const nextMap: Record<string, StockReplenishmentStatus> = {};
+    orders.forEach((order) => {
+      nextMap[order.id] = order.status;
+      if (
+        hasSeededStatusesRef.current &&
+        prevMap[order.id] &&
+        prevMap[order.id] !== 'entregue' &&
+        order.status === 'entregue'
+      ) {
+        triggerCompletionCheck(order.id);
+      }
+    });
+    prevOrderStatusesRef.current = nextMap;
+    hasSeededStatusesRef.current = true;
+  }, [loading, orders, triggerCompletionCheck]);
 
   // Inline create form state
   const [showNewForm, setShowNewForm] = useState<boolean>(false);
@@ -655,7 +747,48 @@ export default function HistoricoPedidosDashboard({
     [onStatusFeedback]
   );
 
-  // Parse snapshot / local orders consistently
+  const mapCloudOrder = useCallback(
+    (docId: string, d: Record<string, any>, fallbackUid: string): StockReplenishmentOrder => {
+      const tins = clampTins(d.totalTins);
+      return {
+        id: sanitizeOrderId(String(d.id || docId)),
+        uid: String(d.uid || fallbackUid),
+        ownerId: String(d.ownerId || fallbackUid),
+        orderNumber: sanitizeField(d.orderNumber || 'REP-B2B', 40, 'REP-B2B'),
+        establishmentName: sanitizeField(d.establishmentName || 'Estabelecimento Parceiro', 150),
+        requesterName: sanitizeField(d.requesterName || 'Parceiro B2B', 120),
+        blendNames: normalizeBlendNames(d.blendNames),
+        totalTins: tins,
+        estimatedKg: Number(d.estimatedKg) || calcEstimatedKg(tins),
+        priority: d.priority === 'urgente' ? 'urgente' : 'normal',
+        channel:
+          d.channel === 'monitor_estoque' || d.channel === 'whatsapp'
+            ? d.channel
+            : 'dashboard',
+        notes: d.notes ? sanitizeField(d.notes, 500) : '',
+        status: isValidStatus(d.status) ? d.status : 'solicitado',
+        createdAt: d.createdAt || null,
+        updatedAt: d.updatedAt || d.createdAt || null,
+        source: 'cloud',
+      };
+    },
+    []
+  );
+
+  const sortAndCommitOrders = useCallback(
+    (mergedMap: Map<string, StockReplenishmentOrder>) => {
+      const sorted = Array.from(mergedMap.values()).sort((a, b) => {
+        const ta = toJsDate(a.updatedAt || a.createdAt)?.getTime() || 0;
+        const tb = toJsDate(b.updatedAt || b.createdAt)?.getTime() || 0;
+        return tb - ta;
+      });
+      setOrders(sorted);
+      writeLocalOrders(activeUid, sorted);
+    },
+    [activeUid]
+  );
+
+  // Manual refresh / fallback fetch
   const loadOrders = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
@@ -675,33 +808,16 @@ export default function HistoricoPedidosDashboard({
         const q = query(
           colRef,
           where('ownerId', '==', firebaseUser.uid),
-          where('uid', '==', firebaseUser.uid)
+          where('uid', '==', firebaseUser.uid),
+          limit(60)
         );
         const snap = await getDocs(q);
         for (const docSnap of snap.docs) {
-          const d = docSnap.data() as Record<string, any>;
-          const tins = clampTins(d.totalTins);
-          const item: StockReplenishmentOrder = {
-            id: sanitizeOrderId(String(d.id || docSnap.id)),
-            uid: String(d.uid || firebaseUser.uid),
-            ownerId: String(d.ownerId || firebaseUser.uid),
-            orderNumber: sanitizeField(d.orderNumber || 'REP-B2B', 40, 'REP-B2B'),
-            establishmentName: sanitizeField(d.establishmentName || 'Estabelecimento Parceiro', 150),
-            requesterName: sanitizeField(d.requesterName || 'Parceiro B2B', 120),
-            blendNames: normalizeBlendNames(d.blendNames),
-            totalTins: tins,
-            estimatedKg: Number(d.estimatedKg) || calcEstimatedKg(tins),
-            priority: d.priority === 'urgente' ? 'urgente' : 'normal',
-            channel:
-              d.channel === 'monitor_estoque' || d.channel === 'whatsapp'
-                ? d.channel
-                : 'dashboard',
-            notes: d.notes ? sanitizeField(d.notes, 500) : '',
-            status: isValidStatus(d.status) ? d.status : 'solicitado',
-            createdAt: d.createdAt || null,
-            updatedAt: d.updatedAt || d.createdAt || null,
-            source: 'cloud',
-          };
+          const item = mapCloudOrder(
+            docSnap.id,
+            docSnap.data() as Record<string, any>,
+            firebaseUser.uid
+          );
           mergedMap.set(item.id, item);
         }
       } catch (error: any) {
@@ -726,20 +842,84 @@ export default function HistoricoPedidosDashboard({
       }
     }
 
-    const sorted = Array.from(mergedMap.values()).sort((a, b) => {
-      const ta = toJsDate(a.updatedAt || a.createdAt)?.getTime() || 0;
-      const tb = toJsDate(b.updatedAt || b.createdAt)?.getTime() || 0;
-      return tb - ta;
-    });
-
-    setOrders(sorted);
-    writeLocalOrders(activeUid, sorted);
+    sortAndCommitOrders(mergedMap);
     setLoading(false);
-  }, [activeUid, effectiveContext, localize]);
+  }, [activeUid, effectiveContext, localize, mapCloudOrder, sortAndCommitOrders]);
 
+  // Real-time bounded Firestore listener (auto-syncs status changes across tabs/devices)
   useEffect(() => {
-    loadOrders();
-  }, [loadOrders]);
+    const localList = readLocalOrders(activeUid);
+    if (localList.length > 0) {
+      setOrders(localList);
+    }
+
+    const { db, auth } = resolveFirebaseContext();
+    const firebaseUser = auth?.currentUser || null;
+    if (!firebaseUser || !firebaseUser.uid || activeUid === 'guest') {
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    setErrorMsg(null);
+    let cancelled = false;
+    const colRef = collection(db, 'stock_replenishments');
+    const q = query(
+      colRef,
+      where('ownerId', '==', firebaseUser.uid),
+      where('uid', '==', firebaseUser.uid),
+      limit(60)
+    );
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        if (cancelled) return;
+        const mergedMap = new Map<string, StockReplenishmentOrder>();
+        for (const item of readLocalOrders(activeUid)) {
+          if (item.source !== 'cloud') mergedMap.set(item.id, item);
+        }
+        for (const docSnap of snap.docs) {
+          const item = mapCloudOrder(
+            docSnap.id,
+            docSnap.data() as Record<string, any>,
+            firebaseUser.uid
+          );
+          mergedMap.set(item.id, item);
+        }
+        sortAndCommitOrders(mergedMap);
+        setErrorMsg(null);
+        setLoading(false);
+      },
+      (error: any) => {
+        if (cancelled) return;
+        setErrorMsg(
+          localize(
+            'Sincronização em tempo real indisponível; exibindo cache local.',
+            'Real-time sync unavailable; showing local cache.',
+            'Sincronización en tiempo real no disponible; mostrando caché local.'
+          )
+        );
+        if (effectiveContext.handleFirestoreErrorFn) {
+          try {
+            effectiveContext.handleFirestoreErrorFn(
+              error,
+              effectiveContext.OperationTypeRef.LIST,
+              'stock_replenishments'
+            );
+          } catch {
+            // Structured error logged cleanly
+          }
+        }
+        setLoading(false);
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [activeUid, effectiveContext, localize, mapCloudOrder, sortAndCommitOrders]);
 
   useEffect(() => {
     const onOrderCreated = (ev: Event) => {
@@ -967,6 +1147,9 @@ export default function HistoricoPedidosDashboard({
         writeLocalOrders(activeUid, next);
         return next;
       });
+      if (nextStatus === 'entregue' && order.status !== 'entregue') {
+        triggerCompletionCheck(order.id);
+      }
       notify(
         'success',
         localize(
@@ -1189,9 +1372,20 @@ export default function HistoricoPedidosDashboard({
         </div>
 
         <div className="rounded-xl border border-[#2E6B34]/25 bg-[#2E6B34]/8 dark:bg-[#2E6B34]/18 p-3.5">
-          <span className="text-[11px] font-semibold text-[#235428] dark:text-[#7FE08A] block">
-            {localize('Entregues', 'Delivered', 'Entregados')}
-          </span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-[#235428] dark:text-[#7FE08A]">
+              {localize('Entregues', 'Delivered', 'Entregados')}
+            </span>
+            {!isBusyLoading && counts.entregue > 0 && (
+              <span className="text-[#235428] dark:text-[#7FE08A]">
+                <AnimatedCompletionCheck
+                  key={`kpi-delivered-${counts.entregue}`}
+                  fresh={Object.keys(recentlyCompletedIds).length > 0}
+                  sizeClass="w-4 h-4"
+                />
+              </span>
+            )}
+          </div>
           <span className="font-serif-editorial text-2xl font-bold text-[#235428] dark:text-[#7FE08A] tabular-nums mt-0.5 block">
             {isBusyLoading ? '…' : counts.entregue}
           </span>
@@ -1497,9 +1691,11 @@ export default function HistoricoPedidosDashboard({
           ))}
         </div>
       ) : filteredOrders.length === 0 ? (
-        <div className="py-10 text-center rounded-xl border border-dashed border-[#DFD2BF] dark:border-[#3A3027] space-y-3 px-4">
-          <PackageCheck className="w-7 h-7 text-[#8B2635] dark:text-[#E88E9B] mx-auto" />
-          <div className="space-y-1 max-w-md mx-auto">
+        <div className="talcha-panel-enter py-11 px-5 text-center rounded-2xl border border-dashed border-[#D9C8B0] dark:border-[#3A3027] bg-[#FAF7F2]/70 dark:bg-[#1D1813] space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-white dark:bg-[#26201A] border border-[#E5DACB] dark:border-[#3B3229] shadow-sm flex items-center justify-center mx-auto text-[#8B2635] dark:text-[#E88E9B]">
+            <PackageCheck className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5 max-w-md mx-auto">
             <h4 className="font-serif-editorial text-lg font-bold text-[#1E1B18] dark:text-[#FAF8F5]">
               {orders.length === 0
                 ? localize(
@@ -1513,12 +1709,12 @@ export default function HistoricoPedidosDashboard({
                     'Ningún pedido coincide con el filtro'
                   )}
             </h4>
-            <p className="text-xs text-[#6E6659] dark:text-[#A89E90]">
+            <p className="text-xs text-[#6E6659] dark:text-[#A89E90] leading-relaxed">
               {orders.length === 0
                 ? localize(
-                    'Solicite reposição pelo botão acima ou pelo Monitor de Estoque na aba de Analytics para acompanhar cada etapa da entrega.',
-                    'Submit a replenishment request above or from the Stock Monitor to track every fulfillment stage.',
-                    'Solicita reposición arriba o desde el Monitor de Stock para dar seguimiento en vivo.'
+                    'Crie uma solicitação agora ou confira o Monitor de Estoque para acompanhar cada etapa da entrega em tempo real.',
+                    'Create a replenishment request now or check the Stock Monitor to track every fulfillment stage in real time.',
+                    'Crea una solicitud ahora o consulta el Monitor de Stock para dar seguimiento en vivo.'
                   )
                 : localize(
                     'Ajuste a busca ou o filtro de status para visualizar os demais pedidos.',
@@ -1528,33 +1724,47 @@ export default function HistoricoPedidosDashboard({
             </p>
           </div>
 
-          {orders.length === 0 ? (
-            <button
-              type="button"
-              onClick={() => setShowNewForm(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#8B2635] hover:bg-[#721F2B] text-white text-xs font-semibold cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>
-                {localize(
-                  'Criar Primeira Solicitação',
-                  'Create First Request',
-                  'Crear Primera Solicitud'
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {orders.length === 0 ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowNewForm(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#8B2635] hover:bg-[#721F2B] text-white text-xs font-semibold cursor-pointer transition"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>
+                    {localize(
+                      'Criar Primeira Solicitação',
+                      'Create First Request',
+                      'Crear Primera Solicitud'
+                    )}
+                  </span>
+                </button>
+                {onOpenStockMonitor && (
+                  <button
+                    type="button"
+                    onClick={onOpenStockMonitor}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#171310] hover:border-[#8B2635] text-xs font-semibold text-[#1E1B18] dark:text-[#FAF8F5] cursor-pointer transition"
+                  >
+                    <span>{localize('Ver Monitor de Estoque', 'Open Stock Monitor', 'Ver Monitor de Stock')}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
                 )}
-              </span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setStatusFilter('all');
-                setSearchTerm('');
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] text-xs font-semibold text-[#1E1B18] dark:text-[#FAF8F5] cursor-pointer"
-            >
-              <span>{localize('Limpar filtros', 'Clear filters', 'Limpiar filtros')}</span>
-            </button>
-          )}
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('all');
+                  setSearchTerm('');
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#171310] hover:border-[#8B2635] text-xs font-semibold text-[#1E1B18] dark:text-[#FAF8F5] cursor-pointer transition"
+              >
+                <span>{localize('Limpar filtros', 'Clear filters', 'Limpiar filtros')}</span>
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="space-y-3">
@@ -1564,6 +1774,9 @@ export default function HistoricoPedidosDashboard({
             const isExpanded = expandedOrderId === order.id;
             const isConfirmingCancel = confirmCancelId === order.id;
             const isConfirmingDelete = confirmDeleteId === order.id;
+            const freshCompletionKey = recentlyCompletedIds[order.id];
+            const isFreshCompleted = Boolean(freshCompletionKey && order.status === 'entregue');
+            const isDelivered = order.status === 'entregue';
             const blendsPreview =
               order.blendNames.length <= 3
                 ? order.blendNames.join(', ')
@@ -1632,32 +1845,86 @@ export default function HistoricoPedidosDashboard({
                   {/* Status Badge & Row Controls */}
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <span
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap ${meta.badgeClass}`}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap ${meta.badgeClass} ${
+                        isFreshCompleted ? 'talcha-check-badge--fresh' : ''
+                      }`}
                     >
-                      <StatusIcon className="w-3.5 h-3.5 shrink-0" />
+                      {isDelivered ? (
+                        <AnimatedCompletionCheck
+                          key={`badge-check-${order.id}-${freshCompletionKey || 'static'}`}
+                          fresh={isFreshCompleted}
+                          sizeClass="w-4 h-4"
+                        />
+                      ) : (
+                        <StatusIcon className="w-3.5 h-3.5 shrink-0" />
+                      )}
                       <span>{meta.label}</span>
                     </span>
 
-                    {isAdminUser && (
-                      <select
-                        value={order.status}
-                        disabled={busyOrderId === order.id}
-                        onChange={(e) =>
-                          handleAdminStatusChange(
-                            order,
-                            e.target.value as StockReplenishmentStatus
-                          )
-                        }
-                        aria-label={localize('Atualizar status do pedido', 'Update order status', 'Actualizar estado')}
-                        className="px-2.5 py-1.5 rounded-lg border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#1A1613] text-xs font-semibold text-[#1E1B18] dark:text-[#FAF8F5] cursor-pointer"
-                      >
-                        <option value="solicitado">Solicitado</option>
-                        <option value="em_separacao">Em Separação</option>
-                        <option value="em_transito">Em Trânsito</option>
-                        <option value="entregue">Entregue</option>
-                        <option value="cancelado">Cancelado</option>
-                      </select>
-                    )}
+                    {isAdminUser && (() => {
+                      const nextStepMap: Partial<
+                        Record<
+                          StockReplenishmentStatus,
+                          { next: StockReplenishmentStatus; label: string; isComplete?: boolean }
+                        >
+                      > = {
+                        solicitado: {
+                          next: 'em_separacao',
+                          label: localize('Iniciar Separação', 'Start Prep', 'Iniciar Prep.'),
+                        },
+                        em_separacao: {
+                          next: 'em_transito',
+                          label: localize('Despachar', 'Dispatch', 'Despachar'),
+                        },
+                        em_transito: {
+                          next: 'entregue',
+                          label: localize('Marcar Entregue', 'Mark Delivered', 'Marcar Entregado'),
+                          isComplete: true,
+                        },
+                      };
+                      const quickNext = nextStepMap[order.status];
+                      return (
+                        <>
+                          {quickNext && (
+                            <button
+                              type="button"
+                              disabled={busyOrderId === order.id}
+                              onClick={() => handleAdminStatusChange(order, quickNext.next)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 transition ${
+                                quickNext.isComplete
+                                  ? 'bg-[#2E6B34] hover:bg-[#235428] text-white'
+                                  : 'bg-[#8B2635] hover:bg-[#721F2B] text-white'
+                              }`}
+                            >
+                              {quickNext.isComplete ? (
+                                <Check className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>{quickNext.label}</span>
+                            </button>
+                          )}
+                          <select
+                            value={order.status}
+                            disabled={busyOrderId === order.id}
+                            onChange={(e) =>
+                              handleAdminStatusChange(
+                                order,
+                                e.target.value as StockReplenishmentStatus
+                              )
+                            }
+                            aria-label={localize('Atualizar status do pedido', 'Update order status', 'Actualizar estado')}
+                            className="px-2.5 py-1.5 rounded-lg border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#1A1613] text-xs font-semibold text-[#1E1B18] dark:text-[#FAF8F5] cursor-pointer"
+                          >
+                            <option value="solicitado">Solicitado</option>
+                            <option value="em_separacao">Em Separação</option>
+                            <option value="em_transito">Em Trânsito</option>
+                            <option value="entregue">Entregue</option>
+                            <option value="cancelado">Cancelado</option>
+                          </select>
+                        </>
+                      );
+                    })()}
 
                     <button
                       type="button"
@@ -1717,26 +1984,52 @@ export default function HistoricoPedidosDashboard({
                             const reached = meta.step >= stage.step;
                             const current = meta.step === stage.step;
                             const StageIcon = stage.Icon;
+                            const isFinalCompletedStage = stage.step === 4 && isDelivered;
                             return (
                               <div
                                 key={stage.step}
-                                className={`rounded-xl p-2.5 border text-xs flex items-center gap-2 ${
-                                  current
+                                className={`talcha-check-stage-complete rounded-xl p-2.5 border text-xs flex items-center gap-2 ${
+                                  isFinalCompletedStage
+                                    ? `border-[#2E6B34]/45 bg-[#2E6B34]/12 dark:bg-[#2E6B34]/22 text-[#235428] dark:text-[#7FE08A] font-bold ${
+                                        isFreshCompleted ? 'talcha-check-badge--fresh' : ''
+                                      }`
+                                    : current
                                     ? 'border-[#8B2635] bg-[#8B2635]/8 dark:bg-[#8B2635]/18 text-[#8B2635] dark:text-[#F099A5] font-bold'
                                     : reached
                                     ? 'border-[#2E6B34]/35 bg-[#2E6B34]/8 dark:bg-[#2E6B34]/15 text-[#235428] dark:text-[#7FE08A] font-semibold'
                                     : 'border-[#E5DACB] dark:border-[#352C23] bg-white/60 dark:bg-[#1A1613]/60 text-[#7A7165] dark:text-[#8E8477]'
                                 }`}
                               >
-                                <StageIcon className="w-3.5 h-3.5 shrink-0" />
+                                {isFinalCompletedStage ? (
+                                  <AnimatedCompletionCheck
+                                    key={`stage-check-${order.id}-${freshCompletionKey || 'static'}`}
+                                    fresh={isFreshCompleted}
+                                    sizeClass="w-4 h-4"
+                                  />
+                                ) : (
+                                  <StageIcon className="w-3.5 h-3.5 shrink-0" />
+                                )}
                                 <span className="truncate">{stage.label}</span>
                               </div>
                             );
                           })}
                         </div>
-                        <p className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
-                          {meta.desc}
-                        </p>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
+                            {meta.desc}
+                          </p>
+                          {isAdminUser && order.status === 'em_transito' && (
+                            <button
+                              type="button"
+                              disabled={busyOrderId === order.id}
+                              onClick={() => handleAdminStatusChange(order, 'entregue')}
+                              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#2E6B34] hover:bg-[#235428] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60 transition"
+                            >
+                              <Check className="w-3 h-3 shrink-0" />
+                              <span>{localize('Concluir Entrega', 'Complete Delivery', 'Completar Entrega')}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ) : (
                       <div className="px-3.5 py-2.5 rounded-xl border border-[#DFD2BF] dark:border-[#3A3027] bg-white/70 dark:bg-[#1A1613]/70 text-xs text-[#6E6659] dark:text-[#A89E90]">

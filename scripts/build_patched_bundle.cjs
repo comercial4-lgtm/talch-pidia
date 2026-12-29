@@ -58,7 +58,7 @@ const DASHBOARD_ORDERS_TS = path.resolve(__dirname, '../src/chunks/dashboardOrde
 const DASHBOARD_WEBHOOKS_TS = path.resolve(__dirname, '../src/chunks/dashboardWebhooksChunk.ts');
 const DASHBOARD_CONVERSION_TS = path.resolve(__dirname, '../src/chunks/dashboardConversionChunk.ts');
 const CHUNKS_DIR = path.resolve(__dirname, '../public/assets/chunks');
-const CHUNK_CACHE_VERSION = 'v130';
+const CHUNK_CACHE_VERSION = 'v136';
 
 function stripTopLevelBlock(css, prefix) {
   let out = '';

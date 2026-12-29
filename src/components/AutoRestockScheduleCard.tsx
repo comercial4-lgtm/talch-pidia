@@ -940,6 +940,9 @@ export default function AutoRestockScheduleCard({
       setEditingId(null);
       setSaving(false);
     }
+    try {
+      window.dispatchEvent(new CustomEvent('talcha_automation_rules_dirty', { detail: { source: 'auto_restock_schedules', action: 'save' } }));
+    } catch {}
 
     onStatusFeedback?.(
       'success',
@@ -994,6 +997,9 @@ export default function AutoRestockScheduleCard({
       setSchedules(nextList);
       setBusyId(null);
     }
+    try {
+      window.dispatchEvent(new CustomEvent('talcha_automation_rules_dirty', { detail: { source: 'auto_restock_schedules', action: 'toggle' } }));
+    } catch {}
     onStatusFeedback?.(
       'success',
       nextEnabled
@@ -1031,6 +1037,9 @@ export default function AutoRestockScheduleCard({
       setSchedules(nextList);
       setBusyId(null);
     }
+    try {
+      window.dispatchEvent(new CustomEvent('talcha_automation_rules_dirty', { detail: { source: 'auto_restock_schedules', action: 'delete' } }));
+    } catch {}
     onStatusFeedback?.(
       'success',
       localize(`Agenda "${item.name}" removida.`, `Schedule "${item.name}" deleted.`, `Agenda "${item.name}" eliminada.`)

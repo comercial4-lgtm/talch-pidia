@@ -426,3 +426,32 @@ export async function gatherRulesForServerSync(params: {
       .filter((m) => m.id && m.scheduledForIso),
   };
 }
+
+let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let autoSyncInFlight = false;
+
+export function scheduleAutomationRulesAutoSync(params: {
+  uid?: string | null;
+  emailVerified?: boolean;
+  isAdmin?: boolean;
+  delayMs?: number;
+}) {
+  if (!params.uid || !params.emailVerified) return;
+  if (autoSyncTimer) clearTimeout(autoSyncTimer);
+  autoSyncTimer = setTimeout(async () => {
+    autoSyncTimer = null;
+    if (autoSyncInFlight) return;
+    autoSyncInFlight = true;
+    try {
+      const payload = await gatherRulesForServerSync({
+        uid: params.uid,
+        isAdmin: params.isAdmin,
+      });
+      await syncAutomationRules(payload);
+    } catch {
+      // Silent best-effort background sync; manual button remains available
+    } finally {
+      autoSyncInFlight = false;
+    }
+  }, Math.max(400, params.delayMs ?? 1200));
+}

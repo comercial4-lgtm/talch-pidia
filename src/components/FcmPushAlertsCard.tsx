@@ -1207,20 +1207,22 @@ export default function FcmPushAlertsCard({
                   </div>
 
                   {history.length === 0 ? (
-                    <div className="flex-1 flex flex-col items-center justify-center text-center py-6 px-3">
-                      <Bell className="w-6 h-6 text-[#C68A36]/60 mb-2" />
-                      <p className="text-xs font-semibold text-[#5C564D] dark:text-[#C2B8AA]">
+                    <div className="talcha-empty-state flex-1 flex flex-col items-center justify-center text-center py-8 px-4 rounded-xl border border-dashed border-[#D9C8B0] dark:border-[#3A3027] bg-[#FAF7F2]/60 dark:bg-[#1D1813]/70 space-y-2.5 my-1">
+                      <div className="talcha-empty-icon w-11 h-11 rounded-2xl bg-white dark:bg-[#26201A] border border-[#E5DACB] dark:border-[#3B3229] shadow-sm flex items-center justify-center text-[#C68A36]">
+                        <Bell className="w-5 h-5" />
+                      </div>
+                      <p className="font-serif-editorial text-sm font-bold text-[#1E1B18] dark:text-[#FAF8F5]">
                         {localize(
                           'Nenhum disparo registrado ainda',
                           'No push notifications logged yet',
                           'Sin notificaciones registradas'
                         )}
                       </p>
-                      <p className="text-[11px] text-[#7D7571] dark:text-[#A89E90] mt-0.5">
+                      <p className="text-[11px] text-[#6E6659] dark:text-[#A89E90] max-w-xs leading-relaxed">
                         {localize(
-                          'Use o simulador ao lado para testar o recebimento de alertas.',
-                          'Use the simulator to test incoming alerts.',
-                          'Usa el simulador para probar las alertas.'
+                          'Use o simulador ao lado para testar o recebimento de alertas em tempo real.',
+                          'Use the simulator to test incoming alerts in real time.',
+                          'Usa el simulador para probar las alertas en tiempo real.'
                         )}
                       </p>
                     </div>

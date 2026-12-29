@@ -1080,19 +1080,30 @@ export default function CalendarioSazonalBlendsDashboard({
           <div className="h-10 w-full rounded bg-gray-200 dark:bg-neutral-800" />
         </div>
       ) : displayedProfiles.length === 0 ? (
-        <div className="py-10 text-center rounded-xl border border-dashed border-[#DFD2BF] dark:border-[#3A3027] space-y-3">
-          <Calendar className="w-6 h-6 text-[#C68A36] mx-auto" />
-          <p className="text-xs text-[#6E6659] dark:text-[#A89E90] max-w-md mx-auto">
-            {localize(
-              `Nenhum blend está em pico sazonal isolado em ${monthFulls[focusedMonth]}. Clique em "Filtrar ${monthShorts[focusedMonth]}" para ver toda a carta ou escolha outro mês.`,
-              `No blend has an isolated seasonal peak in ${monthFulls[focusedMonth]}. Clear the filter or click another month.`,
-              `Ningún blend tiene pico aislado en ${monthFulls[focusedMonth]}.`
-            )}
-          </p>
+        <div className="talcha-empty-state py-11 px-5 text-center rounded-2xl border border-dashed border-[#D9C8B0] dark:border-[#3A3027] bg-[#FAF7F2]/75 dark:bg-[#1D1813] space-y-4">
+          <div className="talcha-empty-icon w-12 h-12 rounded-2xl bg-white dark:bg-[#26201A] border border-[#E5DACB] dark:border-[#3B3229] shadow-sm flex items-center justify-center mx-auto text-[#C68A36]">
+            <Calendar className="w-5 h-5" />
+          </div>
+          <div className="space-y-1.5 max-w-md mx-auto">
+            <h4 className="font-serif-editorial text-lg font-bold text-[#1E1B18] dark:text-[#FAF8F5]">
+              {localize(
+                `Sem pico sazonal isolado em ${monthFulls[focusedMonth]}`,
+                `No isolated peak in ${monthFulls[focusedMonth]}`,
+                `Sin pico estacional aislado en ${monthFulls[focusedMonth]}`
+              )}
+            </h4>
+            <p className="text-xs text-[#6E6659] dark:text-[#A89E90] leading-relaxed">
+              {localize(
+                `Limpe o filtro de ${monthShorts[focusedMonth]} para visualizar toda a carta ou selecione outro mês no calendário.`,
+                `Clear the ${monthShorts[focusedMonth]} filter to view the full menu or choose another month.`,
+                `Quita el filtro de ${monthShorts[focusedMonth]} para ver toda la carta o elige otro mes.`
+              )}
+            </p>
+          </div>
           <button
             type="button"
             onClick={() => setOnlyPriorityInFocusedMonth(false)}
-            className="px-4 py-2 rounded-lg bg-[#8B2635] text-white text-xs font-semibold cursor-pointer"
+            className="talcha-tactile px-4 py-2 rounded-xl bg-[#8B2635] hover:bg-[#721F2B] text-white text-xs font-semibold cursor-pointer"
           >
             {localize('Exibir Todos os Blends', 'Show All Blends', 'Mostrar Todos')}
           </button>

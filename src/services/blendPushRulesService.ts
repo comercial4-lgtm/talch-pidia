@@ -295,6 +295,11 @@ export async function saveBlendPushRule(
         createdAt: fb.serverTimestamp(),
       });
     }
+    try {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('talcha_automation_rules_dirty', { detail: { source: 'blend_push_rules', blendId } }));
+      }
+    } catch {}
     return { savedToCloud: true, rule: { ...normalized, id: realId, uid: realUid, ownerId: realUid } };
   } catch (err: any) {
     console.warn('[Talchá Firestore] Falha ao salvar blend_push_rules:', err?.code || err?.message);

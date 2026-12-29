@@ -1025,6 +1025,11 @@ export async function createSeasonalReminder(
   writeLocalReminders(authCtx.uid, updatedLocal);
   syncRemindersToServiceWorker(updatedLocal);
   logReminderServerAudit('scheduled', localItem).catch(() => {});
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('talcha_automation_rules_dirty', { detail: { source: 'seasonal_push_reminders', action: 'create' } }));
+    }
+  } catch {}
 
   return { reminder: localItem, syncedToCloud };
 }
@@ -1133,6 +1138,11 @@ export async function updateSeasonalReminder(
   } else {
     logReminderServerAudit('updated', nextItem).catch(() => {});
   }
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('talcha_automation_rules_dirty', { detail: { source: 'seasonal_push_reminders', action: 'update' } }));
+    }
+  } catch {}
 
   return nextItem;
 }
@@ -1170,6 +1180,11 @@ export async function deleteSeasonalReminder(
   writeLocalReminders(authCtx.uid, list);
   syncRemindersToServiceWorker(list);
   logReminderServerAudit('deleted', reminder).catch(() => {});
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('talcha_automation_rules_dirty', { detail: { source: 'seasonal_push_reminders', action: 'delete' } }));
+    }
+  } catch {}
 }
 
 export async function dispatchSeasonalReminderNow(
