@@ -6,7 +6,9 @@
 export type SupplierWebhookEvent =
   | 'proposal_approved'
   | 'order_converted'
-  | 'revision_requested';
+  | 'revision_requested'
+  | 'blend_restock_alert'
+  | 'seasonal_alert_triggered';
 
 export type WebhookDeliveryEvent = SupplierWebhookEvent | 'test_ping';
 

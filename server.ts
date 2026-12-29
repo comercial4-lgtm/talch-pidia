@@ -28,6 +28,9 @@ const CARTAS_FILE = path.join(DATA_DIR, 'cartas.json');
 const AUDIT_FILE = path.join(DATA_DIR, 'audit_logs.json');
 const PUSH_SUBSCRIPTIONS_FILE = path.join(DATA_DIR, 'push_subscriptions.json');
 const SEASONAL_REMINDERS_FILE = path.join(DATA_DIR, 'seasonal_reminders.json');
+const AUTOMATION_CONFIGS_FILE = path.join(DATA_DIR, 'automation_configs.json');
+const AUTOMATION_RULES_FILE = path.join(DATA_DIR, 'automation_rules.json');
+const AUTOMATION_RUNS_FILE = path.join(DATA_DIR, 'automation_runs.json');
 
 function readJsonFile<T>(filePath: string, fallback: T): T {
   try {
@@ -165,108 +168,178 @@ app.post('/api/auth/revoke-all', (req, res) => {
 });
 
 // Leads (Propostas e Solicitações Comerciais B2B)
-app.post('/api/leads', (req, res) => {
+app.post('/api/leads', async (req, res) => {
   const leads = readJsonFile<any[]>(LEADS_FILE, []);
   const leadData = req.body || {};
+  const email = sanitizeWebhookText(leadData.email, 160);
+  const name = sanitizeWebhookText(leadData.name, 120);
+  const company = sanitizeWebhookText(leadData.company, 150);
+  if (!email || !email.includes('@')) {
+    return res.status(400).json({ error: 'E-mail inválido para solicitação B2B.' });
+  }
+  const optionalAuth = req.headers.authorization ? await verifyFirebaseBearer(req) : null;
+  const ownerId = optionalAuth && optionalAuth.ok ? optionalAuth.caller.uid : undefined;
   const contactPreference =
     leadData.contactPreference === 'email' ? 'email' : 'whatsapp';
   const newLead = {
-    ...leadData,
+    id: sanitizeSafeId(leadData.id) || `lead_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    ...(ownerId ? { ownerId, uid: ownerId } : {}),
+    name: name || 'Contato B2B',
+    company: company || 'Estabelecimento',
+    email,
+    role: sanitizeWebhookText(leadData.role, 100) || undefined,
+    whatsapp: sanitizeWebhookText(leadData.whatsapp, 40) || undefined,
+    city: sanitizeWebhookText(leadData.city, 100) || undefined,
+    estimatedQuantity: sanitizeWebhookText(leadData.estimatedQuantity, 120) || undefined,
+    interestType: ['proposta', 'experimentar', 'carta', 'especialista', 'evento'].includes(leadData.interestType)
+      ? leadData.interestType
+      : 'proposta',
+    recommendedTeaName: sanitizeWebhookText(leadData.recommendedTeaName, 160) || undefined,
+    notes: sanitizeWebhookText(leadData.notes, 1000) || undefined,
     contactPreference,
-    id: leadData.id || `lead_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-    createdAt: leadData.createdAt || new Date().toISOString(),
-    status: leadData.status || 'novo',
+    createdAt: new Date().toISOString(),
+    status: 'novo',
   };
   leads.unshift(newLead);
-  writeJsonFile(LEADS_FILE, leads);
+  writeJsonFile(LEADS_FILE, leads.slice(0, 500));
   logAudit('LEAD_CREATED', {
     leadId: newLead.id,
     company: newLead.company,
-    email: newLead.email,
     contactPreference,
   });
   res.json({ success: true, lead: newLead });
 });
 
-app.get('/api/leads', (req, res) => {
+app.get('/api/leads', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  if (!authResult.caller.isAdmin) {
+    return res.status(403).json({ error: 'Acesso restrito ao administrador Talchá.' });
+  }
   const leads = readJsonFile<any[]>(LEADS_FILE, []);
   res.json({ leads });
 });
 
-app.get('/api/leads/mine', (req, res) => {
-  const leads = readJsonFile<any[]>(LEADS_FILE, []);
+app.get('/api/leads/mine', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+  const leads = readJsonFile<any[]>(LEADS_FILE, []).filter(
+    (l) =>
+      caller.isAdmin ||
+      l.ownerId === caller.uid ||
+      l.uid === caller.uid ||
+      (typeof l.email === 'string' && l.email.toLowerCase() === caller.email)
+  );
   res.json({ leads });
 });
 
-app.delete('/api/leads/:id', (req, res) => {
-  const { id } = req.params;
+app.delete('/api/leads/:id', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+  const id = sanitizeSafeId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'ID inválido.' });
   let leads = readJsonFile<any[]>(LEADS_FILE, []);
-  leads = leads.filter(l => l.id !== id);
+  const target = leads.find((l) => l.id === id);
+  if (!target) return res.status(404).json({ error: 'Lead não encontrado.' });
+  if (!caller.isAdmin && target.ownerId !== caller.uid && target.uid !== caller.uid) {
+    return res.status(403).json({ error: 'Sem permissão para remover este lead.' });
+  }
+  leads = leads.filter((l) => l.id !== id);
   writeJsonFile(LEADS_FILE, leads);
-  logAudit('LEAD_DELETED', { leadId: id });
+  logAudit('LEAD_DELETED', { leadId: id, actorUid: caller.uid });
   res.json({ success: true });
 });
 
 // Newsletter
 app.post('/api/newsletter', (req, res) => {
   const { email, segment, language } = req.body || {};
-  if (!email || typeof email !== 'string') {
+  if (!email || typeof email !== 'string' || !email.includes('@')) {
     return res.status(400).json({ error: 'Email inválido' });
   }
-  const cleanEmail = email.trim().toLowerCase();
+  const cleanEmail = email.trim().toLowerCase().slice(0, 160);
   const subscribers = readJsonFile<any[]>(SUBSCRIBERS_FILE, []);
-  const exists = subscribers.find(s => s.email?.toLowerCase() === cleanEmail);
+  const exists = subscribers.find((s) => s.email?.toLowerCase() === cleanEmail);
   if (!exists) {
     subscribers.push({
       email: cleanEmail,
-      segment: segment || 'geral',
-      language: language || 'pt',
+      segment: sanitizeWebhookText(segment, 40) || 'geral',
+      language: ['pt', 'en', 'es'].includes(language) ? language : 'pt',
       subscribedAt: new Date().toISOString(),
     });
-    writeJsonFile(SUBSCRIBERS_FILE, subscribers);
-    logAudit('NEWSLETTER_SUBSCRIBED', { email: cleanEmail, segment });
+    writeJsonFile(SUBSCRIBERS_FILE, subscribers.slice(0, 2000));
+    logAudit('NEWSLETTER_SUBSCRIBED', { segment: sanitizeWebhookText(segment, 40) || 'geral' });
   }
   res.json({ success: true });
 });
 
-app.get('/api/newsletter', (req, res) => {
+app.get('/api/newsletter', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  if (!authResult.caller.isAdmin) {
+    return res.status(403).json({ error: 'Acesso restrito ao administrador Talchá.' });
+  }
   const subscribers = readJsonFile<any[]>(SUBSCRIBERS_FILE, []);
   res.json({ subscribers });
 });
 
 // Cartas B2B Salvas
-app.post('/api/cartas', (req, res) => {
+app.post('/api/cartas', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
   const cartas = readJsonFile<any[]>(CARTAS_FILE, []);
   const carta = req.body || {};
-  const id = carta.id || `carta_${Date.now()}`;
-  const idx = cartas.findIndex(c => c.id === id);
+  const id = sanitizeSafeId(carta.id) || `carta_${Date.now()}`;
+  const idx = cartas.findIndex((c) => c.id === id);
+  if (idx >= 0 && !caller.isAdmin && cartas[idx].ownerId && cartas[idx].ownerId !== caller.uid) {
+    return res.status(403).json({ error: 'Sem permissão para atualizar esta carta.' });
+  }
   const updated = {
     ...carta,
     id,
+    uid: caller.uid,
+    ownerId: caller.uid,
+    name: sanitizeWebhookText(carta.name || carta.nome, 140) || 'Carta Talchá',
     updatedAt: new Date().toISOString(),
-    createdAt: carta.createdAt || new Date().toISOString(),
+    createdAt: (idx >= 0 && cartas[idx].createdAt) || new Date().toISOString(),
   };
   if (idx >= 0) {
     cartas[idx] = updated;
   } else {
     cartas.unshift(updated);
   }
-  writeJsonFile(CARTAS_FILE, cartas);
-  logAudit('CARTA_SAVED', { cartaId: id, name: carta.name });
+  writeJsonFile(CARTAS_FILE, cartas.slice(0, 500));
+  logAudit('CARTA_SAVED', { cartaId: id, actorUid: caller.uid });
   res.json({ success: true, carta: updated });
 });
 
-app.delete('/api/cartas/:id', (req, res) => {
-  const { id } = req.params;
+app.delete('/api/cartas/:id', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+  const id = sanitizeSafeId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'ID inválido.' });
   let cartas = readJsonFile<any[]>(CARTAS_FILE, []);
-  cartas = cartas.filter(c => c.id !== id);
+  const target = cartas.find((c) => c.id === id);
+  if (!target) return res.status(404).json({ error: 'Carta não encontrada.' });
+  if (!caller.isAdmin && target.ownerId && target.ownerId !== caller.uid) {
+    return res.status(403).json({ error: 'Sem permissão para remover esta carta.' });
+  }
+  cartas = cartas.filter((c) => c.id !== id);
   writeJsonFile(CARTAS_FILE, cartas);
-  logAudit('CARTA_DELETED', { cartaId: id });
+  logAudit('CARTA_DELETED', { cartaId: id, actorUid: caller.uid });
   res.json({ success: true });
 });
 
 // Security / Audit Logs
-app.get('/api/security/audit-logs', (req, res) => {
+app.get('/api/security/audit-logs', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  if (!authResult.caller.isAdmin) {
+    return res.status(403).json({ error: 'Acesso restrito ao administrador Talchá.' });
+  }
   const logs = readJsonFile<any[]>(AUDIT_FILE, []);
   res.json({ logs });
 });
@@ -545,19 +618,20 @@ app.get('/api/config/public-fcm', (_req, res) => {
   });
 });
 
-// Record partner FCM topic opt-in metadata (no tokens stored in plain JSON logs)
-app.post('/api/notifications/subscriptions', (req, res) => {
+// Record partner FCM topic opt-in metadata (authenticated, no tokens stored in plain JSON logs)
+app.post('/api/notifications/subscriptions', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+
   const body = req.body || {};
-  const uid = typeof body.uid === 'string' ? body.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128) : '';
-  if (!uid) {
-    return res.status(400).json({ error: 'uid obrigatório para registrar preferência de alerta.' });
-  }
+  const uid = caller.uid;
   const enabled = Boolean(body.enabled);
   const seasonalStockAlerts = Boolean(body.seasonalStockAlerts);
   const newBlendLaunches = Boolean(body.newBlendLaunches);
   const monthlyReorder = Boolean(body.monthlyReorder);
   const topics = Array.isArray(body.topics)
-    ? body.topics.slice(0, 10).map((t: unknown) => String(t).slice(0, 64))
+    ? body.topics.slice(0, 10).map((t: unknown) => sanitizeWebhookText(t, 64)).filter(Boolean)
     : [];
   const permissionStatus = ['default', 'granted', 'denied', 'unsupported'].includes(body.permissionStatus)
     ? body.permissionStatus
@@ -587,25 +661,31 @@ app.post('/api/notifications/subscriptions', (req, res) => {
     enabled,
     seasonalStockAlerts,
     newBlendLaunches,
+    monthlyReorder,
     topics,
   });
   return res.json({ success: true, subscription: record });
 });
 
-// Non-PII audit registry for scheduled seasonal tea push reminders
-app.get('/api/notifications/seasonal-reminders', (_req, res) => {
-  const entries = readJsonFile<any[]>(SEASONAL_REMINDERS_FILE, []);
+// Authenticated audit registry for scheduled seasonal tea push reminders
+app.get('/api/notifications/seasonal-reminders', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+  const entries = readJsonFile<any[]>(SEASONAL_REMINDERS_FILE, []).filter(
+    (item) => caller.isAdmin || item.targetScope === 'all_partners' || item.ownerId === caller.uid
+  );
   res.json({ reminders: entries.slice(0, 100) });
 });
 
-app.post('/api/notifications/seasonal-reminders', (req, res) => {
+app.post('/api/notifications/seasonal-reminders', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+
   const body = req.body || {};
-  const id = typeof body.id === 'string'
-    ? body.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128)
-    : '';
-  const blendId = typeof body.blendId === 'string'
-    ? body.blendId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128)
-    : '';
+  const id = sanitizeSafeId(body.id);
+  const blendId = sanitizeSafeId(body.blendId, 'custom');
   const action = ['scheduled', 'updated', 'dispatched', 'cancelled', 'deleted'].includes(body.action)
     ? body.action
     : 'scheduled';
@@ -614,21 +694,28 @@ app.post('/api/notifications/seasonal-reminders', (req, res) => {
     return res.status(400).json({ error: 'id obrigatório para registro do lembrete sazonal.' });
   }
 
+  let entries = readJsonFile<any[]>(SEASONAL_REMINDERS_FILE, []);
+  const existing = entries.find((item) => item.id === id);
+  if (existing && !caller.isAdmin && existing.ownerId && existing.ownerId !== caller.uid) {
+    return res.status(403).json({ error: 'Sem permissão para alterar este lembrete.' });
+  }
+
+  const targetScope = body.targetScope === 'all_partners' && caller.isAdmin ? 'all_partners' : 'self';
   const record = {
     id,
+    ownerId: caller.uid,
     action,
-    blendId: blendId || 'custom',
-    blendName: typeof body.blendName === 'string' ? body.blendName.slice(0, 120) : '',
-    targetScope: body.targetScope === 'all_partners' ? 'all_partners' : 'self',
-    triggerType: typeof body.triggerType === 'string' ? body.triggerType.slice(0, 40) : 'custom_date',
+    blendId,
+    blendName: sanitizeWebhookText(body.blendName, 120),
+    targetScope,
+    triggerType: sanitizeWebhookText(body.triggerType, 40) || 'custom_date',
     recurrence: ['once', 'weekly', 'monthly'].includes(body.recurrence) ? body.recurrence : 'once',
-    scheduledForIso: typeof body.scheduledForIso === 'string' ? body.scheduledForIso.slice(0, 40) : '',
+    scheduledForIso: sanitizeWebhookText(body.scheduledForIso, 40),
     status: ['agendado', 'enviado', 'cancelado'].includes(body.status) ? body.status : 'agendado',
     topic: body.topic === 'new_blend_launches' ? 'new_blend_launches' : 'seasonal_stock_restock',
     updatedAt: new Date().toISOString(),
   };
 
-  let entries = readJsonFile<any[]>(SEASONAL_REMINDERS_FILE, []);
   if (action === 'deleted') {
     entries = entries.filter((item) => item.id !== id);
   } else {
@@ -654,7 +741,13 @@ app.post('/api/notifications/seasonal-reminders', (req, res) => {
 const SUPPLIER_WEBHOOKS_FILE = path.join(DATA_DIR, 'supplier_webhooks.json');
 const WEBHOOK_DELIVERIES_FILE = path.join(DATA_DIR, 'webhook_deliveries.json');
 const ADMIN_EMAIL = 'comercial4@talcha.com.br';
-const ALLOWED_WEBHOOK_EVENTS = ['proposal_approved', 'order_converted', 'revision_requested'] as const;
+const ALLOWED_WEBHOOK_EVENTS = [
+  'proposal_approved',
+  'order_converted',
+  'revision_requested',
+  'blend_restock_alert',
+  'seasonal_alert_triggered',
+] as const;
 type SupplierWebhookEvent = (typeof ALLOWED_WEBHOOK_EVENTS)[number];
 type WebhookDeliveryEvent = SupplierWebhookEvent | 'test_ping';
 
@@ -976,6 +1069,16 @@ async function deliverSingleWebhook(
     orderNumber?: string;
     decisaoEm?: string;
     decisaoNota?: string;
+    blendAlert?: {
+      blendId: string;
+      blendName: string;
+      thresholdDays?: number;
+      suggestedTins?: number;
+      restockCadence?: string;
+      seasonalMonth?: string;
+      seasonalLeadDays?: number;
+      fcmTopic?: string;
+    };
   },
   ownerUid: string,
   retryMeta?: { attemptNumber?: number; retryOfDeliveryId?: string }
@@ -987,7 +1090,7 @@ async function deliverSingleWebhook(
     ? sanitizeSafeId(retryMeta.retryOfDeliveryId)
     : undefined;
 
-  const bodyObj = {
+  const bodyObj: Record<string, any> = {
     deliveryId,
     event,
     timestamp: timestampIso,
@@ -1010,6 +1113,7 @@ async function deliverSingleWebhook(
       decisaoEm: proposal.decisaoEm || timestampIso,
       decisaoNota: proposal.decisaoNota || undefined,
     },
+    ...(proposal.blendAlert ? { blendAlert: proposal.blendAlert } : {}),
   };
   const rawBody = JSON.stringify(bodyObj);
   const payloadSnapshot = rawBody.slice(0, 4096);
@@ -1174,6 +1278,16 @@ async function dispatchMatchingWebhooks(params: {
     orderNumber?: string;
     decisaoEm?: string;
     decisaoNota?: string;
+    blendAlert?: {
+      blendId: string;
+      blendName: string;
+      thresholdDays?: number;
+      suggestedTins?: number;
+      restockCadence?: string;
+      seasonalMonth?: string;
+      seasonalLeadDays?: number;
+      fcmTopic?: string;
+    };
   };
   force?: boolean;
 }) {
@@ -1624,6 +1738,676 @@ app.post('/api/webhooks/dispatch', async (req, res) => {
       decisaoEm: sanitizeWebhookText(proposal.decisaoEm, 40) || undefined,
       decisaoNota: sanitizeWebhookText(proposal.decisaoNota, 500) || undefined,
     },
+  });
+
+  return res.json({ success: true, ...result });
+});
+
+app.post('/api/webhooks/dispatch-blend-alert', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+
+  const body = req.body || {};
+  const event = body.event === 'seasonal_alert_triggered'
+    ? 'seasonal_alert_triggered'
+    : 'blend_restock_alert';
+  const blendId = sanitizeSafeId(body.blendId);
+  const blendName = sanitizeWebhookText(body.blendName, 120);
+  if (!blendId || !blendName) {
+    return res.status(400).json({ error: 'blendId e blendName são obrigatórios.' });
+  }
+
+  const thresholdDays = [7, 14, 21, 30].includes(Number(body.thresholdDays))
+    ? Number(body.thresholdDays)
+    : 14;
+  const suggestedTins = Math.max(1, Math.min(24, Math.round(Number(body.suggestedTins || 4))));
+  const restockCadence = ['critico', 'semanal', 'mensal'].includes(body.restockCadence)
+    ? String(body.restockCadence)
+    : 'critico';
+  const seasonalLeadDays = [0, 7, 14].includes(Number(body.seasonalLeadDays))
+    ? Number(body.seasonalLeadDays)
+    : 7;
+  const seasonalMonth = sanitizeWebhookText(body.seasonalMonth, 24) || 'Maio';
+  const fcmTopic = body.fcmTopic === 'new_blend_launches'
+    ? 'new_blend_launches'
+    : 'seasonal_stock_restock';
+  const establishmentName =
+    sanitizeWebhookText(body.establishmentName, 150) || 'Estabelecimento Parceiro';
+  const code = event === 'seasonal_alert_triggered'
+    ? `SAZ-${blendId.toUpperCase().slice(0, 12)}`
+    : `REP-${blendId.toUpperCase().slice(0, 12)}`;
+
+  const result = await dispatchMatchingWebhooks({
+    ownerUid: caller.uid,
+    event,
+    force: Boolean(body.force),
+    proposal: {
+      id: `blend_${blendId}`,
+      codigo: code,
+      titulo:
+        event === 'seasonal_alert_triggered'
+          ? `Alerta Sazonal · ${blendName}`
+          : `Reposição Automática · ${blendName}`,
+      estabelecimento: establishmentName,
+      segmento: 'Reposição Automática',
+      blends: [blendName],
+      decisaoNota:
+        event === 'seasonal_alert_triggered'
+          ? `Janela sazonal ${seasonalMonth} (${seasonalLeadDays === 0 ? 'início do mês' : `${seasonalLeadDays}d antes`}) · Tópico ${fcmTopic}`
+          : `Estoque mínimo ≤ ${thresholdDays}d · Sugestão: ${suggestedTins} lata(s) 250g · Cadência ${restockCadence}`,
+      blendAlert: {
+        blendId,
+        blendName,
+        thresholdDays,
+        suggestedTins,
+        restockCadence,
+        seasonalMonth,
+        seasonalLeadDays,
+        fcmTopic,
+      },
+    },
+  });
+
+  return res.json({ success: true, event, ...result });
+});
+
+// ============================================================================
+// Periodic Server-Side Automation Runner (Auto-Restock & Seasonal Alerts)
+// ============================================================================
+
+const ALLOWED_AUTOMATION_INTERVALS = [15, 60, 360, 720, 1440] as const;
+type AutomationIntervalMin = (typeof ALLOWED_AUTOMATION_INTERVALS)[number];
+
+interface StoredAutomationConfig {
+  ownerId: string;
+  enabled: boolean;
+  intervalMinutes: AutomationIntervalMin;
+  runRestock: boolean;
+  runSeasonal: boolean;
+  establishmentName: string;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  updatedAt: string;
+}
+
+interface StoredAutomationSnapshot {
+  ownerId: string;
+  blendRules: Array<{
+    blendId: string;
+    blendName: string;
+    autoRestockEnabled: boolean;
+    thresholdDays: number;
+    suggestedTins: number;
+    restockCadence: 'critico' | 'semanal' | 'mensal';
+    seasonalAlertEnabled: boolean;
+    seasonalMonth: string;
+    seasonalLeadDays: number;
+    fcmTopic: 'seasonal_stock_restock' | 'new_blend_launches';
+    webhookAlertEnabled: boolean;
+    lastWebhookAt?: string;
+  }>;
+  restockSchedules: Array<{
+    id: string;
+    name: string;
+    dayOfMonth: number;
+    coverDays: number;
+    totalTins: number;
+    blendNames: string[];
+    enabled: boolean;
+    priority: 'normal' | 'urgente';
+    lastRunAt?: string;
+  }>;
+  seasonalReminders: Array<{
+    id: string;
+    blendId: string;
+    blendName: string;
+    scheduledForIso: string;
+    topic: 'seasonal_stock_restock' | 'new_blend_launches';
+    status: string;
+  }>;
+  lastSyncedAt: string;
+}
+
+interface StoredAutomationRun {
+  id: string;
+  uid: string;
+  ownerId: string;
+  triggerSource: 'scheduled_server' | 'manual_ui' | 'api_trigger';
+  status: 'success' | 'partial' | 'skipped' | 'failed';
+  dryRun: boolean;
+  evaluatedRules: number;
+  matchedRestock: number;
+  matchedSeasonal: number;
+  dispatchedCount: number;
+  deliveredCount: number;
+  failedCount: number;
+  skippedCount: number;
+  durationMs: number;
+  summary: string;
+  createdAt: string;
+}
+
+const MESES_PT_MAP: Record<string, number> = {
+  janeiro: 1,
+  fevereiro: 2,
+  marco: 3,
+  março: 3,
+  abril: 4,
+  maio: 5,
+  junho: 6,
+  julho: 7,
+  agosto: 8,
+  setembro: 9,
+  outubro: 10,
+  novembro: 11,
+  dezembro: 12,
+};
+
+function getDefaultAutomationConfig(ownerId: string): StoredAutomationConfig {
+  return {
+    ownerId,
+    enabled: false,
+    intervalMinutes: 360,
+    runRestock: true,
+    runSeasonal: true,
+    establishmentName: 'Estabelecimento Parceiro',
+    lastRunAt: null,
+    nextRunAt: null,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function getIsoWeekBucket(date: Date): string {
+  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const dayNum = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${d.getUTCFullYear()}W${String(weekNo).padStart(2, '0')}`;
+}
+
+function isSeasonalRuleDueNow(monthLabel: string, leadDays: number, now: Date): boolean {
+  const normalized = String(monthLabel || '')
+    .trim()
+    .toLowerCase();
+  const targetMonth = MESES_PT_MAP[normalized];
+  if (!targetMonth) return false;
+  const year = now.getUTCFullYear();
+  const startOfMonth = new Date(Date.UTC(year, targetMonth - 1, 1));
+  const windowStart = new Date(startOfMonth.getTime() - Math.max(0, leadDays) * 86400000);
+  const windowEnd = new Date(Date.UTC(year, targetMonth, 1));
+  if (now >= windowStart && now < windowEnd) return true;
+  // Handle December -> January wrap-around when leadDays > 0
+  if (targetMonth === 1 && leadDays > 0) {
+    const nextYearStart = new Date(Date.UTC(year + 1, 0, 1));
+    const wrapWindowStart = new Date(nextYearStart.getTime() - leadDays * 86400000);
+    if (now >= wrapWindowStart && now < nextYearStart) return true;
+  }
+  return false;
+}
+
+function readAutomationConfigForOwner(ownerId: string): StoredAutomationConfig {
+  const configs = readJsonFile<StoredAutomationConfig[]>(AUTOMATION_CONFIGS_FILE, []);
+  return configs.find((c) => c.ownerId === ownerId) || getDefaultAutomationConfig(ownerId);
+}
+
+function upsertAutomationConfig(cfg: StoredAutomationConfig): StoredAutomationConfig {
+  const configs = readJsonFile<StoredAutomationConfig[]>(AUTOMATION_CONFIGS_FILE, []);
+  const rest = configs.filter((c) => c.ownerId !== cfg.ownerId);
+  const next = [cfg, ...rest].slice(0, 200);
+  writeJsonFile(AUTOMATION_CONFIGS_FILE, next);
+  return cfg;
+}
+
+function readAutomationSnapshotForOwner(ownerId: string): StoredAutomationSnapshot | null {
+  const all = readJsonFile<StoredAutomationSnapshot[]>(AUTOMATION_RULES_FILE, []);
+  return all.find((s) => s.ownerId === ownerId) || null;
+}
+
+function upsertAutomationSnapshot(snap: StoredAutomationSnapshot): StoredAutomationSnapshot {
+  const all = readJsonFile<StoredAutomationSnapshot[]>(AUTOMATION_RULES_FILE, []);
+  const rest = all.filter((s) => s.ownerId !== snap.ownerId);
+  writeJsonFile(AUTOMATION_RULES_FILE, [snap, ...rest].slice(0, 200));
+  return snap;
+}
+
+function appendAutomationRun(run: StoredAutomationRun) {
+  const existing = readJsonFile<StoredAutomationRun[]>(AUTOMATION_RUNS_FILE, []);
+  writeJsonFile(AUTOMATION_RUNS_FILE, [run, ...existing].slice(0, 200));
+}
+
+async function executeAutomationCycleForOwner(params: {
+  ownerId: string;
+  triggerSource: 'scheduled_server' | 'manual_ui' | 'api_trigger';
+  dryRun?: boolean;
+}): Promise<{ run: StoredAutomationRun; config: StoredAutomationConfig }> {
+  const startedAt = Date.now();
+  const now = new Date();
+  const dryRun = Boolean(params.dryRun);
+  const cfg = readAutomationConfigForOwner(params.ownerId);
+  const snap = readAutomationSnapshotForOwner(params.ownerId);
+
+  const year = now.getUTCFullYear();
+  const monthStr = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const dayStr = String(now.getUTCDate()).padStart(2, '0');
+  const dayOfMonth = now.getUTCDate();
+  const weekBucket = getIsoWeekBucket(now);
+
+  const blendRules = snap?.blendRules || [];
+  const restockSchedules = snap?.restockSchedules || [];
+  const seasonalReminders = snap?.seasonalReminders || [];
+
+  const evaluatedRules = blendRules.length + restockSchedules.length + seasonalReminders.length;
+  let matchedRestock = 0;
+  let matchedSeasonal = 0;
+  let dispatchedCount = 0;
+  let deliveredCount = 0;
+  let failedCount = 0;
+  let skippedCount = 0;
+
+  const estName = sanitizeWebhookText(cfg.establishmentName, 150) || 'Estabelecimento Parceiro';
+
+  const dispatchCandidate = async (
+    event: SupplierWebhookEvent,
+    proposalId: string,
+    codigo: string,
+    titulo: string,
+    blends: string[],
+    note: string,
+    blendAlert?: {
+      blendId: string;
+      blendName: string;
+      thresholdDays?: number;
+      suggestedTins?: number;
+      restockCadence?: string;
+      seasonalMonth?: string;
+      seasonalLeadDays?: number;
+      fcmTopic?: string;
+    }
+  ) => {
+    if (dryRun) {
+      skippedCount += 1;
+      return;
+    }
+    try {
+      const res = await dispatchMatchingWebhooks({
+        ownerUid: params.ownerId,
+        event,
+        force: false,
+        proposal: {
+          id: proposalId,
+          codigo,
+          titulo,
+          estabelecimento: estName,
+          segmento: 'Automação Agendada',
+          blends,
+          decisaoNota: note,
+          ...(blendAlert ? { blendAlert } : {}),
+        },
+      });
+      skippedCount += res.skippedCount;
+      dispatchedCount += res.deliveries.length;
+      deliveredCount += res.deliveries.filter((d) => d.status === 'delivered').length;
+      failedCount += res.deliveries.filter((d) => d.status === 'failed').length;
+      if (res.matchedCount === 0) {
+        skippedCount += 1;
+      }
+    } catch {
+      failedCount += 1;
+    }
+  };
+
+  // 1. Evaluate per-blend rules
+  for (const rule of blendRules) {
+    if (!rule.webhookAlertEnabled) continue;
+
+    if (cfg.runRestock && rule.autoRestockEnabled) {
+      matchedRestock += 1;
+      const bucket =
+        rule.restockCadence === 'mensal'
+          ? `${year}${monthStr}`
+          : rule.restockCadence === 'semanal'
+            ? weekBucket
+            : `${year}${monthStr}${dayStr}`;
+      await dispatchCandidate(
+        'blend_restock_alert',
+        sanitizeSafeId(`auto_rep_${bucket}_${rule.blendId}`),
+        `REP-${rule.blendId.toUpperCase().slice(0, 12)}`,
+        `Reposição Automática · ${rule.blendName}`,
+        [rule.blendName],
+        `Ciclo agendado (${rule.restockCadence}) · Cobertura mínima ≤ ${rule.thresholdDays}d · Sugestão: ${rule.suggestedTins} lata(s)`,
+        {
+          blendId: rule.blendId,
+          blendName: rule.blendName,
+          thresholdDays: rule.thresholdDays,
+          suggestedTins: rule.suggestedTins,
+          restockCadence: rule.restockCadence,
+          seasonalMonth: rule.seasonalMonth,
+          seasonalLeadDays: rule.seasonalLeadDays,
+          fcmTopic: rule.fcmTopic,
+        }
+      );
+    }
+
+    if (
+      cfg.runSeasonal &&
+      rule.seasonalAlertEnabled &&
+      isSeasonalRuleDueNow(rule.seasonalMonth, rule.seasonalLeadDays, now)
+    ) {
+      matchedSeasonal += 1;
+      await dispatchCandidate(
+        'seasonal_alert_triggered',
+        sanitizeSafeId(`auto_saz_${year}${monthStr}_${rule.blendId}`),
+        `SAZ-${rule.blendId.toUpperCase().slice(0, 12)}`,
+        `Alerta Sazonal · ${rule.blendName}`,
+        [rule.blendName],
+        `Janela sazonal ${rule.seasonalMonth} (${rule.seasonalLeadDays === 0 ? 'início do mês' : `${rule.seasonalLeadDays}d antes`}) · Tópico ${rule.fcmTopic}`,
+        {
+          blendId: rule.blendId,
+          blendName: rule.blendName,
+          thresholdDays: rule.thresholdDays,
+          suggestedTins: rule.suggestedTins,
+          restockCadence: rule.restockCadence,
+          seasonalMonth: rule.seasonalMonth,
+          seasonalLeadDays: rule.seasonalLeadDays,
+          fcmTopic: rule.fcmTopic,
+        }
+      );
+    }
+  }
+
+  // 2. Evaluate monthly auto-restock schedules
+  if (cfg.runRestock) {
+    for (const sched of restockSchedules) {
+      if (!sched.enabled) continue;
+      if (dayOfMonth < sched.dayOfMonth) continue;
+      matchedRestock += 1;
+      await dispatchCandidate(
+        'blend_restock_alert',
+        sanitizeSafeId(`auto_sched_${year}${monthStr}_${sched.id}`),
+        `AGD-${sched.id.toUpperCase().slice(0, 12)}`,
+        `Agenda Mensal · ${sched.name}`,
+        sched.blendNames.slice(0, 15),
+        `Dia ${sched.dayOfMonth} · Cobertura ${sched.coverDays}d · Total ${sched.totalTins} lata(s) · Prioridade ${sched.priority}`
+      );
+    }
+  }
+
+  // 3. Evaluate due seasonal push reminders
+  if (cfg.runSeasonal) {
+    for (const rem of seasonalReminders) {
+      if (rem.status !== 'agendado' && rem.status !== 'ativo') continue;
+      const dueTs = Date.parse(rem.scheduledForIso);
+      if (Number.isNaN(dueTs) || dueTs > now.getTime()) continue;
+      matchedSeasonal += 1;
+      await dispatchCandidate(
+        'seasonal_alert_triggered',
+        sanitizeSafeId(`auto_rem_${rem.id}`),
+        `LEM-${rem.blendId.toUpperCase().slice(0, 12)}`,
+        `Lembrete Sazonal · ${rem.blendName}`,
+        [rem.blendName],
+        `Lembrete agendado para ${rem.scheduledForIso} · Tópico ${rem.topic}`
+      );
+    }
+  }
+
+  const totalMatched = matchedRestock + matchedSeasonal;
+  let status: StoredAutomationRun['status'] = 'skipped';
+  if (dryRun) {
+    status = totalMatched > 0 ? 'success' : 'skipped';
+  } else if (dispatchedCount === 0) {
+    status = failedCount > 0 ? 'failed' : 'skipped';
+  } else if (failedCount === 0) {
+    status = 'success';
+  } else if (deliveredCount > 0) {
+    status = 'partial';
+  } else {
+    status = 'failed';
+  }
+
+  const durationMs = Math.max(0, Math.min(300000, Date.now() - startedAt));
+  const summary = dryRun
+    ? `Simulação: ${evaluatedRules} regra(s) avaliada(s), ${matchedRestock} reposição e ${matchedSeasonal} sazonal elegível(is).`
+    : evaluatedRules === 0
+      ? 'Nenhuma regra sincronizada ainda. Clique em Sincronizar Regras.'
+      : totalMatched === 0
+        ? `${evaluatedRules} regra(s) avaliada(s); nenhum gatilho elegível nesta janela.`
+        : `${dispatchedCount} disparo(s) (${deliveredCount} entregue(s), ${failedCount} falha(s), ${skippedCount} ignorado(s)/dedupe).`;
+
+  const run: StoredAutomationRun = {
+    id: `run_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    uid: params.ownerId,
+    ownerId: params.ownerId,
+    triggerSource: params.triggerSource,
+    status,
+    dryRun,
+    evaluatedRules,
+    matchedRestock,
+    matchedSeasonal,
+    dispatchedCount,
+    deliveredCount,
+    failedCount,
+    skippedCount,
+    durationMs,
+    summary: sanitizeWebhookText(summary, 400),
+    createdAt: now.toISOString(),
+  };
+
+  appendAutomationRun(run);
+
+  let updatedCfg = cfg;
+  if (!dryRun) {
+    const nextRunAt = cfg.enabled
+      ? new Date(now.getTime() + cfg.intervalMinutes * 60000).toISOString()
+      : null;
+    updatedCfg = upsertAutomationConfig({
+      ...cfg,
+      lastRunAt: now.toISOString(),
+      nextRunAt,
+      updatedAt: now.toISOString(),
+    });
+  }
+
+  logAudit('AUTOMATION_CYCLE_EXECUTED', {
+    runId: run.id,
+    triggerSource: run.triggerSource,
+    dryRun,
+    status: run.status,
+    evaluatedRules,
+    dispatchedCount,
+    deliveredCount,
+    failedCount,
+  });
+
+  return { run, config: updatedCfg };
+}
+
+let automationTickRunning = false;
+async function runAutomationSchedulerTick() {
+  if (automationTickRunning) return;
+  automationTickRunning = true;
+  try {
+    const configs = readJsonFile<StoredAutomationConfig[]>(AUTOMATION_CONFIGS_FILE, []);
+    const nowMs = Date.now();
+    for (const cfg of configs) {
+      if (!cfg?.enabled || !cfg.ownerId) continue;
+      const nextMs = cfg.nextRunAt ? Date.parse(cfg.nextRunAt) : 0;
+      if (nextMs && nextMs > nowMs) continue;
+      await executeAutomationCycleForOwner({
+        ownerId: cfg.ownerId,
+        triggerSource: 'scheduled_server',
+        dryRun: false,
+      });
+    }
+  } catch (err) {
+    console.error('[Talchápidia Automation] Tick error:', err);
+  } finally {
+    automationTickRunning = false;
+  }
+}
+
+app.get('/api/automation/status', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+
+  const config = readAutomationConfigForOwner(caller.uid);
+  const snap = readAutomationSnapshotForOwner(caller.uid);
+  const allRuns = readJsonFile<StoredAutomationRun[]>(AUTOMATION_RUNS_FILE, []);
+  const runs = allRuns
+    .filter((r) => caller.isAdmin || r.ownerId === caller.uid)
+    .slice(0, 30);
+
+  return res.json({
+    success: true,
+    config,
+    syncedCounts: {
+      blendRules: snap?.blendRules.length || 0,
+      restockSchedules: snap?.restockSchedules.length || 0,
+      seasonalReminders: snap?.seasonalReminders.length || 0,
+      lastSyncedAt: snap?.lastSyncedAt || null,
+    },
+    schedulerActive: true,
+    tickIntervalSeconds: 60,
+    runs,
+  });
+});
+
+app.put('/api/automation/config', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+
+  const body = req.body || {};
+  const existing = readAutomationConfigForOwner(caller.uid);
+  const enabled = Boolean(body.enabled);
+  const rawInterval = Number(body.intervalMinutes);
+  const intervalMinutes: AutomationIntervalMin = (ALLOWED_AUTOMATION_INTERVALS as readonly number[]).includes(rawInterval)
+    ? (rawInterval as AutomationIntervalMin)
+    : existing.intervalMinutes;
+  const runRestock = body.runRestock !== undefined ? Boolean(body.runRestock) : existing.runRestock;
+  const runSeasonal = body.runSeasonal !== undefined ? Boolean(body.runSeasonal) : existing.runSeasonal;
+  const establishmentName =
+    sanitizeWebhookText(body.establishmentName, 150) || existing.establishmentName;
+  const now = new Date();
+  const nextRunAt = enabled
+    ? new Date(now.getTime() + intervalMinutes * 60000).toISOString()
+    : null;
+
+  const updated = upsertAutomationConfig({
+    ownerId: caller.uid,
+    enabled,
+    intervalMinutes,
+    runRestock,
+    runSeasonal,
+    establishmentName,
+    lastRunAt: existing.lastRunAt,
+    nextRunAt,
+    updatedAt: now.toISOString(),
+  });
+
+  logAudit('AUTOMATION_CONFIG_UPDATED', {
+    ownerId: caller.uid,
+    enabled,
+    intervalMinutes,
+    runRestock,
+    runSeasonal,
+  });
+
+  return res.json({ success: true, config: updated });
+});
+
+app.post('/api/automation/sync-rules', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+
+  const body = req.body || {};
+  const blendRulesRaw = Array.isArray(body.blendRules) ? body.blendRules.slice(0, 80) : [];
+  const restockSchedulesRaw = Array.isArray(body.restockSchedules) ? body.restockSchedules.slice(0, 40) : [];
+  const seasonalRemindersRaw = Array.isArray(body.seasonalReminders) ? body.seasonalReminders.slice(0, 40) : [];
+
+  const blendRules = blendRulesRaw
+    .map((r: any) => ({
+      blendId: sanitizeSafeId(r?.blendId).slice(0, 80),
+      blendName: sanitizeWebhookText(r?.blendName, 120),
+      autoRestockEnabled: Boolean(r?.autoRestockEnabled),
+      thresholdDays: [7, 14, 21, 30].includes(Number(r?.thresholdDays)) ? Number(r.thresholdDays) : 14,
+      suggestedTins: Math.max(1, Math.min(24, Math.round(Number(r?.suggestedTins || 4)))),
+      restockCadence: (r?.restockCadence === 'semanal' || r?.restockCadence === 'mensal'
+        ? r.restockCadence
+        : 'critico') as 'critico' | 'semanal' | 'mensal',
+      seasonalAlertEnabled: Boolean(r?.seasonalAlertEnabled),
+      seasonalMonth: sanitizeWebhookText(r?.seasonalMonth, 24) || 'Maio',
+      seasonalLeadDays: [0, 7, 14].includes(Number(r?.seasonalLeadDays)) ? Number(r.seasonalLeadDays) : 7,
+      fcmTopic: (r?.fcmTopic === 'new_blend_launches'
+        ? 'new_blend_launches'
+        : 'seasonal_stock_restock') as 'seasonal_stock_restock' | 'new_blend_launches',
+      webhookAlertEnabled: Boolean(r?.webhookAlertEnabled),
+      lastWebhookAt: typeof r?.lastWebhookAt === 'string' ? sanitizeWebhookText(r.lastWebhookAt, 40) : undefined,
+    }))
+    .filter((r: any) => r.blendId && r.blendName);
+
+  const restockSchedules = restockSchedulesRaw
+    .map((s: any) => ({
+      id: sanitizeSafeId(s?.id),
+      name: sanitizeWebhookText(s?.name, 120) || 'Agenda mensal',
+      dayOfMonth: Math.max(1, Math.min(28, Math.round(Number(s?.dayOfMonth || 1)))),
+      coverDays: Math.max(7, Math.min(90, Math.round(Number(s?.coverDays || 30)))),
+      totalTins: Math.max(1, Math.min(500, Math.round(Number(s?.totalTins || 4)))),
+      blendNames: Array.isArray(s?.blendNames)
+        ? s.blendNames.slice(0, 20).map((b: unknown) => sanitizeWebhookText(b, 80)).filter(Boolean)
+        : [],
+      enabled: s?.enabled !== false,
+      priority: (s?.priority === 'urgente' ? 'urgente' : 'normal') as 'normal' | 'urgente',
+      lastRunAt: typeof s?.lastRunAt === 'string' ? sanitizeWebhookText(s.lastRunAt, 40) : undefined,
+    }))
+    .filter((s: any) => s.id);
+
+  const seasonalReminders = seasonalRemindersRaw
+    .map((m: any) => ({
+      id: sanitizeSafeId(m?.id),
+      blendId: sanitizeSafeId(m?.blendId || 'custom').slice(0, 80),
+      blendName: sanitizeWebhookText(m?.blendName, 120) || 'Blend sazonal',
+      scheduledForIso: sanitizeWebhookText(m?.scheduledForIso, 40),
+      topic: (m?.topic === 'new_blend_launches'
+        ? 'new_blend_launches'
+        : 'seasonal_stock_restock') as 'seasonal_stock_restock' | 'new_blend_launches',
+      status: sanitizeWebhookText(m?.status, 24) || 'agendado',
+    }))
+    .filter((m: any) => m.id && m.scheduledForIso);
+
+  const nowIso = new Date().toISOString();
+  upsertAutomationSnapshot({
+    ownerId: caller.uid,
+    blendRules,
+    restockSchedules,
+    seasonalReminders,
+    lastSyncedAt: nowIso,
+  });
+
+  return res.json({
+    success: true,
+    syncedCounts: {
+      blendRules: blendRules.length,
+      restockSchedules: restockSchedules.length,
+      seasonalReminders: seasonalReminders.length,
+      lastSyncedAt: nowIso,
+    },
+  });
+});
+
+app.post('/api/automation/run-now', async (req, res) => {
+  const authResult = await verifyFirebaseBearer(req);
+  if (!authResult.ok) return res.status(authResult.status).json({ error: authResult.error });
+  const { caller } = authResult;
+
+  const dryRun = Boolean(req.body?.dryRun);
+  const result = await executeAutomationCycleForOwner({
+    ownerId: caller.uid,
+    triggerSource: 'manual_ui',
+    dryRun,
   });
 
   return res.json({ success: true, ...result });
@@ -2772,6 +3556,8 @@ async function startServer() {
     p.endsWith('/index-B-h_qskT.js') ||
     p.endsWith('index-B-h_qskT.js') ||
     p.endsWith('index-xYMwszd6.css') ||
+    p.endsWith('talcha-core.css') ||
+    p.endsWith('talcha-lazy.css') ||
     p.includes('logo_talcha_');
 
   const applyNoCacheHeaders = (res: express.Response) => {
@@ -2860,6 +3646,11 @@ async function startServer() {
     console.log(`[Talchápidia B2B Server] Running at http://0.0.0.0:${PORT}`);
   });
 
+  const automationTimer = setInterval(() => {
+    void runAutomationSchedulerTick();
+  }, 60_000);
+  if (typeof automationTimer.unref === 'function') automationTimer.unref();
+
   server.on('error', (err) => {
     console.error('[Talchápidia B2B Server] Listen error:', err);
     process.exitCode = 1;
@@ -2867,6 +3658,7 @@ async function startServer() {
 
   const shutdown = (signal: string) => {
     console.log(`[Talchápidia B2B Server] Received ${signal}, shutting down cleanly...`);
+    clearInterval(automationTimer);
     server.close(() => {
       process.exit(0);
     });

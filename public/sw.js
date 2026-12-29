@@ -5,7 +5,7 @@
 // 3. Cache-First with Network Timeout: Blend Images, Equipment Photos, Web Fonts & Brand Assets
 // 4. Network-First with Fast Timeout Fallback (3.5s / 4.5s): Static Bundles & App Shell Navigation
 
-const CACHE_VERSION = 'v120';
+const CACHE_VERSION = 'v130';
 const STATIC_CACHE_NAME = `talchapidia-static-${CACHE_VERSION}`;
 const IMAGE_CACHE_NAME = `talchapidia-images-${CACHE_VERSION}`;
 const FONT_CACHE_NAME = `talchapidia-fonts-${CACHE_VERSION}`;
@@ -29,10 +29,10 @@ const APP_SHELL_ASSETS = [
   '/icon-192.png',
   '/icon-512.png',
   '/apple-touch-icon.png',
-  '/assets/index-B-h_qskT.js?v=114',
+  '/assets/index-B-h_qskT.js?v=125',
   '/assets/index-xYMwszd6.css?v=87',
-  '/assets/chunks/talcha-core.css?v=114',
-  '/assets/chunks/talcha-lazy.css?v=114',
+  '/assets/chunks/talcha-core.css?v=125',
+  '/assets/chunks/talcha-lazy.css?v=125',
   '/assets/logo_talcha_preto.png',
   '/assets/logo_talcha_branco.png',
 ];
@@ -90,6 +90,17 @@ const BLEND_IMAGE_ASSETS = [
   '/assets/talcha_b2b_servir-Df2AfCVZ.webp',
   '/assets/talcha_b2b_servir-Df2AfCVZ-360w.webp',
   '/assets/talcha_b2b_servir-Df2AfCVZ-640w.webp',
+  '/assets/hero_tea_pour_desktop_1790696437398-b0NvJpnD.jpg',
+  '/assets/hero_tea_pour_desktop_1790696437398-b0NvJpnD.webp',
+  '/assets/hero_tea_pour_desktop_1790696437398-b0NvJpnD-640w.webp',
+  '/assets/hero_tea_cinematic_1790696331284-CUI9AcbG.jpg',
+  '/assets/hero_tea_cinematic_1790696331284-CUI9AcbG.webp',
+  '/assets/hero_tea_cinematic_1790696331284-CUI9AcbG-640w.webp',
+  '/assets/hero_mobile_tea_pour_1792702588359-CsmT7ujG.jpg',
+  '/assets/hero_mobile_tea_pour_1792702588359-CsmT7ujG-360w.webp',
+  '/assets/hero_mobile_tea_pour_1792702588359-CsmT7ujG-640w.webp',
+  '/assets/hero_tea_pour_mobile_1790696446881-BM90A7lM.jpg',
+  '/assets/hero_tea_pour_mobile_1790696446881-BM90A7lM-640w.webp',
 ];
 
 const OFFLINE_IMAGE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300" fill="#FAF8F5">

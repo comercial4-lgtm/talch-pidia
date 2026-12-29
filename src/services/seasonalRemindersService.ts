@@ -493,9 +493,18 @@ async function logReminderServerAudit(
   reminder: Partial<SeasonalPushReminder> & { id: string }
 ) {
   try {
+    const authUser = (globalThis as any).__TALCHA_DASHBOARD_BRIDGE__?.firebase?.auth?.currentUser;
+    const idToken =
+      authUser && typeof authUser.getIdToken === 'function'
+        ? await authUser.getIdToken().catch(() => null)
+        : null;
+    if (!idToken) return;
     await fetch('/api/notifications/seasonal-reminders', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
       body: JSON.stringify({
         action,
         id: reminder.id,

@@ -58,7 +58,7 @@ import type { ApprovedProposalSummary } from './components/ConversaoPedidoModal'
 import LowStockAlertBanner from './components/LowStockAlertBanner';
 import AutoRestockScheduleCard from './components/AutoRestockScheduleCard';
 import QrTableMenuModal from './components/QrTableMenuModal';
-import { dispatchSupplierWebhookEvent } from './services/supplierWebhooksService';
+import { dispatchSupplierWebhookEvent, fetchSupplierWebhooks } from './services/supplierWebhooksService';
 
 function makeDashLazyComp<P = any>(
   slug: string,
@@ -136,6 +136,13 @@ const FcmPushAlertsCard = makeDashLazyComp<any>(
   140,
   [DASH_DEP_RECHARTS, DASH_DEP_FIREBASE]
 );
+const BlendPushConfigSection = makeDashLazyComp<any>(
+  'dashboard-calendar',
+  '__TalchaDashboardCalendarMod',
+  'BlendPushConfigSection',
+  200,
+  [DASH_DEP_RECHARTS, DASH_DEP_FIREBASE]
+);
 const SeasonalPushSchedulerCard = makeDashLazyComp<any>(
   'dashboard-calendar',
   '__TalchaDashboardCalendarMod',
@@ -162,6 +169,34 @@ const SupplierWebhooksCard = makeDashLazyComp<any>(
   '__TalchaDashboardWebhooksMod',
   'SupplierWebhooksCard',
   200,
+  [DASH_DEP_FIREBASE]
+);
+const SeasonalRestockWebhookPanel = makeDashLazyComp<any>(
+  'dashboard-webhooks',
+  '__TalchaDashboardWebhooksMod',
+  'SeasonalRestockWebhookPanel',
+  220,
+  [DASH_DEP_FIREBASE]
+);
+const WebhookRestockDiagnosticsPanel = makeDashLazyComp<any>(
+  'dashboard-webhooks',
+  '__TalchaDashboardWebhooksMod',
+  'WebhookRestockDiagnosticsPanel',
+  200,
+  [DASH_DEP_FIREBASE]
+);
+const WebhookPayloadSimulatorPanel = makeDashLazyComp<any>(
+  'dashboard-webhooks',
+  '__TalchaDashboardWebhooksMod',
+  'WebhookPayloadSimulatorPanel',
+  220,
+  [DASH_DEP_FIREBASE]
+);
+const AutomationSchedulerPanel = makeDashLazyComp<any>(
+  'dashboard-webhooks',
+  '__TalchaDashboardWebhooksMod',
+  'AutomationSchedulerPanel',
+  220,
   [DASH_DEP_FIREBASE]
 );
 const ConversaoPedidoModal = makeDashLazyComp<any>(
@@ -616,12 +651,47 @@ function DashboardEstabelecimentoInner({
     return 'overview';
   });
   const [webhooksCount, setWebhooksCount] = useState<number>(0);
+  const [webhooksSubTab, setWebhooksSubTab] = useState<
+    'config' | 'automacao' | 'endpoints' | 'diagnostics' | 'simulator'
+  >('config');
+  const [showOverviewAnalytics, setShowOverviewAnalytics] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('talcha_overview_analytics_open_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleOverviewAnalytics = useCallback(() => {
+    setShowOverviewAnalytics((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('talcha_overview_analytics_open_v1', next ? '1' : '0');
+      } catch {}
+      return next;
+    });
+  }, []);
   const [lowStockCount, setLowStockCount] = useState<number>(0);
   const [criticalStockCount, setCriticalStockCount] = useState<number>(0);
   const handleLowStockAlertChange = useCallback((total: number, critical: number) => {
     setLowStockCount(total);
     setCriticalStockCount(critical);
   }, []);
+  useEffect(() => {
+    const activeUid = firebaseUser?.uid || user?.uid;
+    if (!activeUid) {
+      setWebhooksCount(0);
+      return;
+    }
+    let cancelled = false;
+    fetchSupplierWebhooks()
+      .then((res) => {
+        if (!cancelled && res.ok) setWebhooksCount(res.webhooks.length);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser?.uid, user?.uid]);
   const [cartas, setCartas] = useState<SavedCartaItem[]>([]);
   const [starterTemplates, setStarterTemplates] = useState<SavedCartaItem[]>([]);
   const [proposals, setProposals] = useState<CommercialProposalItem[]>([]);
@@ -3809,6 +3879,187 @@ function DashboardEstabelecimentoInner({
       )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* CENTRAL DE AÇÕES PRIORITÁRIAS (VISÃO GERAL ENXUTA)                    */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'overview' && !globalSearchQuery.trim() && (() => {
+        const pendingPoCount = propostasB2BList.filter(
+          (p) => p.status === 'aprovada' && !p.orderId
+        ).length;
+        return (
+          <section
+            id="overview-priority-actions"
+            aria-labelledby="heading-priority-actions"
+            className="rounded-2xl bg-white dark:bg-[#1A1613] border border-[#E5DACB] dark:border-[#352C23] p-5 space-y-4 shadow-xs"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#EDE3D5] dark:border-[#2E251D]">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-widest text-[#8B2635] dark:text-[#E88E9B]">
+                  {localize('Central Operacional', 'Operations Hub', 'Central Operativa')}
+                </div>
+                <h3
+                  id="heading-priority-actions"
+                  className="font-serif-editorial text-xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] mt-0.5"
+                >
+                  {localize('Ações Prioritárias do Dia', 'Priority Actions Today', 'Acciones Prioritarias')}
+                </h3>
+              </div>
+              <span className="text-xs text-[#6E6659] dark:text-[#A89E90] tabular-nums">
+                {localize(
+                  'Atalhos diretos para cada módulo operacional',
+                  'Direct shortcuts to each operational module',
+                  'Accesos directos a cada módulo'
+                )}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+              {/* 1. Stock & Monthly Restock */}
+              <div className="rounded-xl border border-[#EDE3D5] dark:border-[#322921] bg-[#FAF7F2] dark:bg-[#221C17] p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="text-[10.5px] font-bold uppercase tracking-wider text-[#9A3D17] dark:text-[#F3AA88]">
+                    {localize('Reposição & Estoque', 'Stock & Restock', 'Reposición')}
+                  </div>
+                  <div className="font-serif-editorial text-2xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] tabular-nums">
+                    {lowStockCount > 0 ? lowStockCount : totalOrdersCount}
+                  </div>
+                  <p className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
+                    {lowStockCount > 0
+                      ? localize(
+                          `${lowStockCount} alerta(s) abaixo do mínimo`,
+                          `${lowStockCount} blend(s) below threshold`,
+                          `${lowStockCount} alerta(s) de stock`
+                        )
+                      : localize(
+                          `${totalOrdersCount} pedido(s) no histórico`,
+                          `${totalOrdersCount} order(s) in history`,
+                          `${totalOrdersCount} pedido(s)`
+                        )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('pedidos')}
+                  className="w-full py-2 px-3 rounded-lg bg-[#8B2635] hover:bg-[#701D2A] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <span>{localize('Abrir Reposição', 'Open Restock', 'Abrir Reposición')}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* 2. Per-Blend Push Rules & Seasonal Alerts */}
+              <div className="rounded-xl border border-[#EDE3D5] dark:border-[#322921] bg-[#FAF7F2] dark:bg-[#221C17] p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="text-[10.5px] font-bold uppercase tracking-wider text-[#8F5F14] dark:text-[#F2C374]">
+                    {localize('Push & Sazonalidade', 'Push & Seasonal', 'Push Estacional')}
+                  </div>
+                  <div className="font-serif-editorial text-2xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] tabular-nums">
+                    {kpis.totalBlends}
+                  </div>
+                  <p className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
+                    {localize(
+                      'Regras FCM & Firestore por blend',
+                      'FCM & Firestore rules per blend',
+                      'Reglas FCM por blend'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('lembretes');
+                    setTimeout(() => {
+                      document
+                        .getElementById('blend-push-config-section')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 80);
+                  }}
+                  className="w-full py-2 px-3 rounded-lg border border-[#C68A36]/50 bg-[#C68A36]/12 hover:bg-[#C68A36]/22 text-[#7A5110] dark:text-[#F2C374] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <span>{localize('Configurar Alertas', 'Configure Alerts', 'Configurar Alertas')}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* 3. Proposals Ready to Convert */}
+              <div className="rounded-xl border border-[#EDE3D5] dark:border-[#322921] bg-[#FAF7F2] dark:bg-[#221C17] p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="text-[10.5px] font-bold uppercase tracking-wider text-[#235428] dark:text-[#7FE08A]">
+                    {localize('Propostas B2B', 'B2B Proposals', 'Propuestas B2B')}
+                  </div>
+                  <div className="font-serif-editorial text-2xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] tabular-nums">
+                    {pendingPoCount > 0 ? pendingPoCount : propostasB2BList.length}
+                  </div>
+                  <p className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
+                    {pendingPoCount > 0
+                      ? localize(
+                          'aprovada(s) pronta(s) p/ pedido',
+                          'approved ready for PO',
+                          'lista(s) para pedido'
+                        )
+                      : localize(
+                          'no pipeline comercial',
+                          'in sales pipeline',
+                          'en el pipeline'
+                        )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    pendingPoCount > 0
+                      ? openOrderConversionModal('convert')
+                      : setActiveTab('propostas')
+                  }
+                  className="w-full py-2 px-3 rounded-lg bg-[#2E6B34] hover:bg-[#235428] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <span>
+                    {pendingPoCount > 0
+                      ? localize('Converter em Pedido', 'Convert to Order', 'Convertir')
+                      : localize('Ver Propostas', 'View Proposals', 'Ver Propuestas')}
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* 4. Alertas & Reposição via Webhook */}
+              <div className="rounded-xl border border-[#EDE3D5] dark:border-[#322921] bg-[#FAF7F2] dark:bg-[#221C17] p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="text-[10.5px] font-bold uppercase tracking-wider text-[#8B2635] dark:text-[#F09AA6]">
+                    {localize('Alertas & Reposição', 'Alerts & Restock', 'Alertas y Reposición')}
+                  </div>
+                  <div className="font-serif-editorial text-2xl font-bold text-[#1E1B18] dark:text-[#FAF8F5] tabular-nums">
+                    {webhooksCount}
+                  </div>
+                  <p className="text-[11px] text-[#6E6659] dark:text-[#A89E90]">
+                    {localize(
+                      'webhook sazonal & suprimentos',
+                      'seasonal & supply webhooks',
+                      'webhook estacional y suministros'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWebhooksSubTab('config');
+                    setActiveTab('webhooks');
+                    setTimeout(() => {
+                      const target = document.getElementById('seasonal-restock-webhook-panel');
+                      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 80);
+                  }}
+                  className="w-full py-2 px-3 rounded-lg border border-[#DFD2BF] dark:border-[#3A3027] bg-white dark:bg-[#171310] hover:border-[#8B2635] text-[#1E1B18] dark:text-[#FAF8F5] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <span>{localize('Configurar Alertas', 'Configure Alerts', 'Configurar Alertas')}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
       {/* KPI PIPELINE: PROPOSTAS & APROVAÇÕES B2B (/propostas_b2b)             */}
       {/* ───────────────────────────────────────────────────────────────────── */}
       {activeTab === 'overview' && !globalSearchQuery.trim() && (() => {
@@ -3969,9 +4220,47 @@ function DashboardEstabelecimentoInner({
       })()}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {/* RECHARTS: TENDÊNCIA DE RECEITA POTENCIAL MENSAL (HISTÓRICO cartas_cha) */}
+      {/* TOGGLE: ANÁLISES FINANCEIRAS & PROJEÇÕES (RECOLHIDO POR PADRÃO)       */}
       {/* ───────────────────────────────────────────────────────────────────── */}
       {activeTab === 'overview' && !globalSearchQuery.trim() && (
+        <button
+          id="btn-toggle-overview-analytics"
+          type="button"
+          aria-expanded={showOverviewAnalytics}
+          onClick={toggleOverviewAnalytics}
+          className="w-full rounded-2xl border border-[#E5DACB] dark:border-[#352C23] bg-white dark:bg-[#1A1613] hover:border-[#C68A36] px-5 py-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#2E6B34]/10 text-[#2E6B34] dark:text-[#7FE08A] flex items-center justify-center shrink-0">
+              <TrendingUp className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-[#1E1B18] dark:text-[#FAF8F5]">
+                {localize(
+                  'Análises Financeiras & Projeções (5 gráficos)',
+                  'Financial Analytics & Projections (5 charts)',
+                  'Análisis Financiero y Proyecciones (5 gráficos)'
+                )}
+              </div>
+              <div className="text-[11px] text-[#6E6659] dark:text-[#A89E90] truncate">
+                {showOverviewAnalytics
+                  ? localize('Clique para recolher os gráficos da Visão Geral', 'Click to collapse overview charts', 'Clic para contraer')
+                  : localize('Receita potencial, economia anual, vendas, lucro operacional e mix', 'Revenue trend, savings, sales, operating profit and mix', 'Ingresos, ahorro, ventas y margen')}
+              </div>
+            </div>
+          </div>
+          <span className="text-xs font-bold text-[#8B2635] dark:text-[#E88E9B] whitespace-nowrap shrink-0">
+            {showOverviewAnalytics
+              ? localize('Ocultar', 'Hide', 'Ocultar')
+              : localize('Expandir', 'Expand', 'Expandir')}
+          </span>
+        </button>
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* RECHARTS: TENDÊNCIA DE RECEITA POTENCIAL MENSAL (HISTÓRICO cartas_cha) */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'overview' && !globalSearchQuery.trim() && showOverviewAnalytics && (
         <section
           aria-labelledby="heading-tendencia-receita"
           className="rounded-2xl bg-white dark:bg-[#1A1613] border border-[#E5DACB] dark:border-[#352C23] p-5 sm:p-6 space-y-4"
@@ -4158,7 +4447,7 @@ function DashboardEstabelecimentoInner({
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* RECHARTS: ECONOMIA ANUAL ESTIMADA AO CONVERTER O CARDÁPIO PARA TALCHÁ */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {activeTab === 'overview' && !globalSearchQuery.trim() && (
+      {activeTab === 'overview' && !globalSearchQuery.trim() && showOverviewAnalytics && (
         <GraficoEconomiaAnualDashboard
           cartasCount={kpis.cartasCount}
           totalBlends={kpis.totalBlends}
@@ -4176,7 +4465,7 @@ function DashboardEstabelecimentoInner({
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* RECHARTS: TENDÊNCIA MENSAL DE VENDAS COMPARANDO ESTABELECIMENTOS      */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {activeTab === 'overview' && !globalSearchQuery.trim() && (
+      {activeTab === 'overview' && !globalSearchQuery.trim() && showOverviewAnalytics && (
         <TendenciaVendasEstabelecimentosChart
           uid={firebaseUser?.uid || user?.uid}
           emailVerified={Boolean(firebaseUser?.emailVerified)}
@@ -4193,7 +4482,7 @@ function DashboardEstabelecimentoInner({
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* RECHARTS: PROJEÇÃO DE LUCRO MENSAL VS. CUSTO OPERACIONAL B2B          */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {activeTab === 'overview' && !globalSearchQuery.trim() && (
+      {activeTab === 'overview' && !globalSearchQuery.trim() && showOverviewAnalytics && (
         <ProjecaoLucroCustoOperacionalChart
           cartasCount={kpis.cartasCount}
           totalBlends={kpis.totalBlends}
@@ -4210,7 +4499,7 @@ function DashboardEstabelecimentoInner({
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* RECHARTS: PROPORÇÃO CHÁS MAIS LUCRATIVOS VS. VOLUME MENSAL (ROSCA)    */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {activeTab === 'overview' && !globalSearchQuery.trim() && (
+      {activeTab === 'overview' && !globalSearchQuery.trim() && showOverviewAnalytics && (
         <ProporcaoChasLucrativosChart
           uid={firebaseUser?.uid || user?.uid}
           emailVerified={Boolean(firebaseUser?.emailVerified)}
@@ -4230,7 +4519,7 @@ function DashboardEstabelecimentoInner({
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* FIREBASE CLOUD MESSAGING: ALERTAS PUSH DE ESTOQUE & NOVOS BLENDS      */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {activeTab === 'overview' && !globalSearchQuery.trim() && (
+      {activeTab === 'lembretes' && (
         <FcmPushAlertsCard
           uid={firebaseUser?.uid || user?.uid}
           language={language}
@@ -4239,19 +4528,190 @@ function DashboardEstabelecimentoInner({
       )}
 
       {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* SEÇÃO DEDICADA: PUSH POR BLEND SELECIONADO (REPOSIÇÃO & SAZONAL)      */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'lembretes' && (
+        <BlendPushConfigSection
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          cartas={cartas}
+          catalogProducts={catalogProducts}
+          resolveCartaBlends={resolveCartaBlends}
+          establishmentName={establishmentTitle}
+          language={language}
+          compact={false}
+          onOpenDedicatedTab={() => {
+            setActiveTab('lembretes');
+            setTimeout(() => {
+              const target = document.getElementById('blend-push-config-section');
+              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 80);
+          }}
+          onStatusFeedback={showFeedback}
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* CENTRAL DE WEBHOOKS: SUB-NAVEGAÇÃO ENXUTA                             */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'webhooks' && (
+        <div
+          id="webhooks-subtab-bar"
+          className="rounded-2xl border border-[#EDE3D5] dark:border-[#322921] bg-white dark:bg-[#1A1612] p-2 flex flex-wrap items-center gap-1.5 shadow-sm"
+        >
+          {(
+            [
+              {
+                id: 'config' as const,
+                label: localize('Alertas & Reposição', 'Alerts & Restock', 'Alertas y Reposición'),
+              },
+              {
+                id: 'automacao' as const,
+                label: localize('Execução Automática', 'Auto Scheduler', 'Ejecución Automática'),
+              },
+              {
+                id: 'endpoints' as const,
+                label: localize('Endpoints', 'Endpoints', 'Endpoints'),
+                count: webhooksCount,
+              },
+              {
+                id: 'diagnostics' as const,
+                label: localize('Status & Testes', 'Status & Tests', 'Estado y Pruebas'),
+              },
+              {
+                id: 'simulator' as const,
+                label: localize('Simulador JSON', 'JSON Simulator', 'Simulador JSON'),
+              },
+            ] as Array<{
+              id: 'config' | 'automacao' | 'endpoints' | 'diagnostics' | 'simulator';
+              label: string;
+              count?: number;
+            }>
+          ).map((item) => {
+            const isActive = webhooksSubTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setWebhooksSubTab(item.id)}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+                  isActive
+                    ? 'bg-[#2f1c1d] text-[#faf6f0] shadow-sm'
+                    : 'text-[#5C564D] dark:text-[#C2B8AA] hover:bg-[#FAF7F2] dark:hover:bg-[#241E19]'
+                }`}
+              >
+                <span>{item.label}</span>
+                {typeof item.count === 'number' && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                      isActive ? 'bg-white/20 text-white' : 'bg-[#F1E8DB] text-[#5C4041]'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* PAINEL INTERATIVO: ALERTAS SAZONAIS & REPOSIÇÃO VIA WEBHOOK           */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {((activeTab === 'webhooks' && webhooksSubTab === 'config') ||
+        activeTab === 'lembretes') && (
+        <SeasonalRestockWebhookPanel
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          cartas={cartas}
+          catalogProducts={catalogProducts}
+          resolveCartaBlends={resolveCartaBlends}
+          establishmentName={establishmentTitle}
+          language={language}
+          compact={false}
+          onOpenWebhooksTab={() => {
+            setWebhooksSubTab('config');
+            setActiveTab('webhooks');
+            setTimeout(() => {
+              const target = document.getElementById('seasonal-restock-webhook-panel');
+              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 80);
+          }}
+          onStatusFeedback={showFeedback}
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* ROTINA AUTOMÁTICA NO SERVIDOR & LOG NO FIRESTORE (/automation_runs)   */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'webhooks' && webhooksSubTab === 'automacao' && (
+        <AutomationSchedulerPanel
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          establishmentName={establishmentTitle}
+          language={language}
+          onStatusFeedback={showFeedback}
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* MONITOR DE STATUS & TESTES: WEBHOOKS & REABASTECIMENTO (FIRESTORE)    */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'webhooks' && webhooksSubTab === 'diagnostics' && (
+        <WebhookRestockDiagnosticsPanel
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          establishmentName={establishmentTitle}
+          language={language}
+          compact={false}
+          onOpenWebhooksTab={() => {
+            setWebhooksSubTab('config');
+            setActiveTab('webhooks');
+          }}
+          onStatusFeedback={showFeedback}
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {/* SIMULADOR DE PAYLOAD JSON: REABASTECIMENTO AUTOMÁTICO & FIRESTORE     */}
+      {/* ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'webhooks' && webhooksSubTab === 'simulator' && (
+        <WebhookPayloadSimulatorPanel
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          establishmentName={establishmentTitle}
+          language={language}
+          compact={false}
+          onOpenWebhooksTab={() => {
+            setWebhooksSubTab('config');
+            setActiveTab('webhooks');
+          }}
+          onStatusFeedback={showFeedback}
+        />
+      )}
+
+      {/* ───────────────────────────────────────────────────────────────────── */}
       {/* WEBHOOKS EM TEMPO REAL PARA FORNECEDORES (/supplier_webhooks)         */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {((activeTab === 'overview' && !globalSearchQuery.trim()) ||
-        activeTab === 'propostas' ||
-        activeTab === 'webhooks') && (
+      {(activeTab === 'propostas' ||
+        (activeTab === 'webhooks' && webhooksSubTab === 'endpoints')) && (
         <SupplierWebhooksCard
           uid={firebaseUser?.uid || user?.uid}
           emailVerified={Boolean(firebaseUser?.emailVerified)}
           establishmentName={establishmentTitle}
           language={language}
           compact={activeTab !== 'webhooks'}
-          dedicated={activeTab === 'webhooks'}
-          onOpenDedicatedTab={() => setActiveTab('webhooks')}
+          dedicated={activeTab === 'webhooks' && webhooksSubTab === 'endpoints'}
+          onOpenDedicatedTab={() => {
+            setWebhooksSubTab('endpoints');
+            setActiveTab('webhooks');
+          }}
           onWebhooksCountChange={setWebhooksCount}
           onStatusFeedback={showFeedback}
         />
@@ -4260,7 +4720,7 @@ function DashboardEstabelecimentoInner({
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* CALENDÁRIO SAZONAL DE BLENDS SELECIONADOS (PRIORIDADE & ATRAÇÃO B2B)  */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {((activeTab === 'overview' && !globalSearchQuery.trim()) || activeTab === 'lembretes') && (
+      {activeTab === 'lembretes' && (
         <CalendarioSazonalBlendsDashboard
           uid={firebaseUser?.uid || user?.uid}
           emailVerified={Boolean(firebaseUser?.emailVerified)}
@@ -4290,7 +4750,7 @@ function DashboardEstabelecimentoInner({
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* FIREBASE SCHEDULER: AGENDAMENTO DE LEMBRETES SAZONAIS (PUSH)          */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {((activeTab === 'overview' && !globalSearchQuery.trim()) || activeTab === 'lembretes') && (
+      {activeTab === 'lembretes' && (
         <SeasonalPushSchedulerCard
           uid={firebaseUser?.uid || user?.uid}
           emailVerified={Boolean(firebaseUser?.emailVerified)}
@@ -4298,7 +4758,7 @@ function DashboardEstabelecimentoInner({
           establishmentName={establishmentTitle}
           catalogProducts={catalogProducts}
           language={language}
-          compact={activeTab === 'overview'}
+          compact={false}
           onStatusFeedback={showFeedback}
         />
       )}
@@ -4340,7 +4800,96 @@ function DashboardEstabelecimentoInner({
           onStatusFeedback={showFeedback}
         />
       )}
-      {((activeTab === 'overview' && !globalSearchQuery.trim()) || activeTab === 'pedidos') && (
+      {activeTab === 'pedidos' && (
+        <WebhookRestockDiagnosticsPanel
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          establishmentName={establishmentTitle}
+          language={language}
+          compact
+          onOpenWebhooksTab={() => {
+            setWebhooksSubTab('diagnostics');
+            setActiveTab('webhooks');
+            setTimeout(() => {
+              const target = document.getElementById('webhook-restock-diagnostics-panel');
+              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 80);
+          }}
+          onStatusFeedback={showFeedback}
+        />
+      )}
+      {activeTab === 'pedidos' && (
+        <WebhookPayloadSimulatorPanel
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          establishmentName={establishmentTitle}
+          language={language}
+          compact
+          onOpenWebhooksTab={() => {
+            setWebhooksSubTab('simulator');
+            setActiveTab('webhooks');
+            setTimeout(() => {
+              const target = document.getElementById('webhook-payload-simulator-panel');
+              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 80);
+          }}
+          onStatusFeedback={showFeedback}
+        />
+      )}
+      {activeTab === 'pedidos' && (
+        <SeasonalRestockWebhookPanel
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          cartas={cartas}
+          catalogProducts={catalogProducts}
+          resolveCartaBlends={resolveCartaBlends}
+          establishmentName={establishmentTitle}
+          language={language}
+          compact
+          onOpenWebhooksTab={() => {
+            setWebhooksSubTab('config');
+            setActiveTab('webhooks');
+            setTimeout(() => {
+              const target = document.getElementById('seasonal-restock-webhook-panel');
+              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 80);
+          }}
+          onStatusFeedback={showFeedback}
+        />
+      )}
+      {activeTab === 'pedidos' && (
+        <FcmPushAlertsCard
+          uid={firebaseUser?.uid || user?.uid}
+          language={language}
+          compact
+          onStatusFeedback={showFeedback}
+        />
+      )}
+      {activeTab === 'pedidos' && (
+        <BlendPushConfigSection
+          uid={firebaseUser?.uid || user?.uid}
+          emailVerified={Boolean(firebaseUser?.emailVerified)}
+          isAdmin={user?.role === 'admin'}
+          cartas={cartas}
+          catalogProducts={catalogProducts}
+          resolveCartaBlends={resolveCartaBlends}
+          establishmentName={establishmentTitle}
+          language={language}
+          compact
+          onOpenDedicatedTab={() => {
+            setActiveTab('lembretes');
+            setTimeout(() => {
+              const target = document.getElementById('blend-push-config-section');
+              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 80);
+          }}
+          onStatusFeedback={showFeedback}
+        />
+      )}
+      {activeTab === 'pedidos' && (
         <HistoricoPedidosDashboard
           uid={firebaseUser?.uid || user?.uid}
           emailVerified={Boolean(firebaseUser?.emailVerified)}
@@ -4348,7 +4897,7 @@ function DashboardEstabelecimentoInner({
           establishmentName={establishmentTitle}
           requesterName={userProfile?.displayName || user?.name || user?.email || 'Parceiro B2B'}
           language={language}
-          compact={activeTab === 'overview'}
+          compact={false}
           loadingParent={loading}
           externalSearchQuery={globalSearchQuery}
           onMatchedCountChange={handleOrdersCountChange}
@@ -4370,7 +4919,7 @@ function DashboardEstabelecimentoInner({
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* CATÁLOGO DE BLENDS DISPONÍVEIS NO DASHBOARD                           */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {((activeTab === 'overview' && !globalSearchQuery.trim()) || activeTab === 'catalogo') && (
+      {activeTab === 'catalogo' && (
         <CatalogoBlendsDashboardSection
           uid={firebaseUser?.uid || user?.uid}
           emailVerified={Boolean(firebaseUser?.emailVerified)}
@@ -4380,7 +4929,7 @@ function DashboardEstabelecimentoInner({
           language={language}
           establishmentName={establishmentTitle}
           requesterName={userProfile?.displayName || user?.name || user?.email || 'Parceiro B2B'}
-          compact={activeTab === 'overview'}
+          compact={false}
           products={catalogProducts}
           onStatusFeedback={showFeedback}
           onOpenLeadModal={(interestType, recommendedTeaName) =>
@@ -4393,7 +4942,7 @@ function DashboardEstabelecimentoInner({
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* SECTION 1: HISTÓRICO DE CARTAS DE CHÁ CRIADAS (DATA · NOME · STATUS) */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {(activeTab === 'overview' || activeTab === 'cartas') && (
+      {activeTab === 'cartas' && (
         <section
           aria-labelledby="heading-historico-cartas"
           className="rounded-2xl bg-white dark:bg-[#1A1613] border border-[#E5DACB] dark:border-[#352C23] p-5 sm:p-6"
@@ -5269,7 +5818,7 @@ function DashboardEstabelecimentoInner({
       {/* ───────────────────────────────────────────────────────────────────── */}
       {/* SECTION 2: DETALHES DAS PROPOSTAS COMERCIAIS (PENDENTE / EM ANÁLISE / APROVADA) */}
       {/* ───────────────────────────────────────────────────────────────────── */}
-      {(activeTab === 'overview' || activeTab === 'propostas') && (
+      {activeTab === 'propostas' && (
         <section
           aria-labelledby="heading-status-propostas"
           className="rounded-2xl bg-white dark:bg-[#1A1613] border border-[#E5DACB] dark:border-[#352C23] p-5 sm:p-6"

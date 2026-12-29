@@ -58,7 +58,7 @@ const DASHBOARD_ORDERS_TS = path.resolve(__dirname, '../src/chunks/dashboardOrde
 const DASHBOARD_WEBHOOKS_TS = path.resolve(__dirname, '../src/chunks/dashboardWebhooksChunk.ts');
 const DASHBOARD_CONVERSION_TS = path.resolve(__dirname, '../src/chunks/dashboardConversionChunk.ts');
 const CHUNKS_DIR = path.resolve(__dirname, '../public/assets/chunks');
-const CHUNK_CACHE_VERSION = 'v120';
+const CHUNK_CACHE_VERSION = 'v130';
 
 function stripTopLevelBlock(css, prefix) {
   let out = '';
@@ -467,7 +467,17 @@ async function main() {
         '\n' +
         fs.readFileSync(path.resolve(__dirname, '../src/components/AutoRestockScheduleCard.tsx'), 'utf8') +
         '\n' +
-        fs.readFileSync(path.resolve(__dirname, '../src/components/QrTableMenuModal.tsx'), 'utf8'),
+        fs.readFileSync(path.resolve(__dirname, '../src/components/QrTableMenuModal.tsx'), 'utf8') +
+        '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../src/components/BlendPushConfigSection.tsx'), 'utf8') +
+        '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../src/components/SeasonalRestockWebhookPanel.tsx'), 'utf8') +
+        '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../src/components/WebhookRestockDiagnosticsPanel.tsx'), 'utf8') +
+        '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../src/components/WebhookPayloadSimulatorPanel.tsx'), 'utf8') +
+        '\n' +
+        fs.readFileSync(path.resolve(__dirname, '../src/components/AutomationSchedulerPanel.tsx'), 'utf8'),
       '#talcha-dashboard-estabelecimento-scope',
       { includeAllTokens: true }
     ),

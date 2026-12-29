@@ -1531,7 +1531,7 @@ function talchaLoadChunk(slug,globalName,deps){
   var loadSelf=function(){
     return new Promise(function(resolve,reject){
       var s=document.createElement('script');
-      s.src='/assets/chunks/'+slug+'.js?v=v120';
+      s.src='/assets/chunks/'+slug+'.js?v=v130';
       s.async=true;
       s.onload=function(){
         globalThis[globalName]?resolve(globalThis[globalName]):reject(new Error('Missing global '+globalName));

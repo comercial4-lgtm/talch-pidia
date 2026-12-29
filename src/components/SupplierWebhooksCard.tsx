@@ -78,6 +78,20 @@ const EVENT_OPTIONS: Array<{
     es: 'Ajuste solicitado',
     hintPt: 'Avisa a equipe quando o comprador solicita revisão de termos.',
   },
+  {
+    id: 'blend_restock_alert',
+    pt: 'Reposição por blend',
+    en: 'Blend restock alert',
+    es: 'Reposición por blend',
+    hintPt: 'Dispara quando uma regra individual de reposição automática é acionada.',
+  },
+  {
+    id: 'seasonal_alert_triggered',
+    pt: 'Alerta sazonal',
+    en: 'Seasonal alert',
+    es: 'Alerta estacional',
+    hintPt: 'Notifica ERP/fornecedor quando uma janela sazonal de blend entra em aviso.',
+  },
 ];
 
 const SAMPLE_PAYLOAD = `{

@@ -12,8 +12,8 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('push', (event) => {
   let title = 'Talchá • Alerta B2B';
   let body = 'Nova atualização de chás sazonais ou lançamento de blends.';
-  let icon = '/icon.svg';
-  let badge = '/icon.svg';
+  let icon = '/icon-192.png';
+  let badge = '/icon-192.png';
   let tag = 'talcha-fcm-' + Date.now();
   let data = { url: '/?mode=catalogo', topic: 'fcm_push' };
 
@@ -40,18 +40,31 @@ self.addEventListener('push', (event) => {
   }
 
   event.waitUntil(
-    self.registration.showNotification(title, {
-      body,
-      icon,
-      badge,
-      tag,
-      data,
-      vibrate: [150, 80, 150],
-      actions: [
-        { action: 'open_catalog', title: 'Ver no Catálogo' },
-        { action: 'contact_whatsapp', title: 'Falar no WhatsApp' },
-      ],
-    })
+    Promise.all([
+      self.registration.showNotification(title, {
+        body,
+        icon,
+        badge,
+        tag,
+        data,
+        vibrate: [150, 80, 150],
+        actions: [
+          { action: 'open_catalog', title: 'Ver no Catálogo' },
+          { action: 'contact_whatsapp', title: 'Falar no WhatsApp' },
+        ],
+      }),
+      self.clients
+        .matchAll({ type: 'window', includeUncontrolled: true })
+        .then((clientList) => {
+          for (const client of clientList) {
+            client.postMessage({
+              type: 'TALCHA_FCM_PUSH_RECEIVED',
+              payload: { title, body, data, timestamp: Date.now() },
+            });
+          }
+        })
+        .catch(() => {}),
+    ])
   );
 });
 

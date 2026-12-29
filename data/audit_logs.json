@@ -1,5 +1,55 @@
 [
   {
+    "id": "log_1798485899388_3f3rhw",
+    "timestamp": "2026-12-28T19:24:59.388Z",
+    "action": "GEMINI_TEA_CATALOG_FAQ",
+    "details": {
+      "category": "preparo",
+      "catalogSize": 16,
+      "qLen": 98
+    }
+  },
+  {
+    "id": "log_1798471056364_unh3ph",
+    "timestamp": "2026-12-28T15:17:36.364Z",
+    "action": "GEMINI_TEA_CATALOG_FAQ",
+    "details": {
+      "category": "preparo",
+      "catalogSize": 16,
+      "qLen": 98
+    }
+  },
+  {
+    "id": "log_1798471026841_2a9uvy",
+    "timestamp": "2026-12-28T15:17:06.841Z",
+    "action": "GEMINI_TEA_CATALOG_FAQ",
+    "details": {
+      "category": "preparo",
+      "catalogSize": 16,
+      "qLen": 98
+    }
+  },
+  {
+    "id": "log_1798469746410_q6tz5c",
+    "timestamp": "2026-12-28T14:55:46.410Z",
+    "action": "GEMINI_TEA_CATALOG_FAQ",
+    "details": {
+      "category": "preparo",
+      "catalogSize": 16,
+      "qLen": 98
+    }
+  },
+  {
+    "id": "log_1798469677481_35123l",
+    "timestamp": "2026-12-28T14:54:37.481Z",
+    "action": "GEMINI_TEA_CATALOG_FAQ",
+    "details": {
+      "category": "preparo",
+      "catalogSize": 16,
+      "qLen": 98
+    }
+  },
+  {
     "id": "log_1796652557645_ygkbf5",
     "timestamp": "2026-12-07T14:09:17.645Z",
     "action": "GEMINI_BLEND_DICA_PRO",

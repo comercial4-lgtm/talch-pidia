@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
+  CalendarClock,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -270,11 +271,19 @@ export default function LowStockAlertBanner({
 
   useEffect(() => {
     const onOrderChange = () => setOrdersTick((t) => t + 1);
+    const onThresholdSync = (evt: Event) => {
+      const days = Number((evt as CustomEvent)?.detail?.days);
+      if (THRESHOLD_OPTIONS.includes(days as (typeof THRESHOLD_OPTIONS)[number])) {
+        setThresholdDays(days);
+      }
+    };
     window.addEventListener('talcha_replenishment_recorded', onOrderChange);
     window.addEventListener('storage', onOrderChange);
+    window.addEventListener('talcha_threshold_changed', onThresholdSync);
     return () => {
       window.removeEventListener('talcha_replenishment_recorded', onOrderChange);
       window.removeEventListener('storage', onOrderChange);
+      window.removeEventListener('talcha_threshold_changed', onThresholdSync);
     };
   }, []);
 
@@ -473,6 +482,11 @@ export default function LowStockAlertBanner({
     setThresholdDays(days);
     setDismissed(false);
     writeThresholdPreference(uid, days);
+    try {
+      window.dispatchEvent(new CustomEvent('talcha_threshold_changed', { detail: { days } }));
+    } catch {
+      // Ignore
+    }
   };
 
   const handleBulkReorder = () => {
@@ -707,6 +721,38 @@ export default function LowStockAlertBanner({
                     )
                   : localize('Ver pedidos em rota', 'View open orders', 'Ver pedidos')}
               </span>
+            </button>
+          )}
+
+          {!isHealthyPanel && urgentUncovered.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (variant === 'banner' && onOpenOrders) {
+                  onOpenOrders();
+                }
+                const payload = {
+                  blendNames: urgentUncovered.map((a) => a.blendName),
+                  thresholdDays,
+                  hasCritical: urgentUncovered.some((a) => a.severity === 'critical'),
+                };
+                setTimeout(() => {
+                  try {
+                    window.dispatchEvent(
+                      new CustomEvent('talcha_low_stock_schedule_prefill', { detail: payload })
+                    );
+                    document
+                      .getElementById('dashboard-auto-restock-anchor')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  } catch {
+                    // Ignore
+                  }
+                }, variant === 'banner' ? 180 : 0);
+              }}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#C68A36]/70 bg-white dark:bg-[#181411] hover:bg-[#FAF4E8] dark:hover:bg-[#261E14] text-[#8B2635] dark:text-[#F3D78E] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+            >
+              <CalendarClock className="w-3.5 h-3.5 text-[#C68A36]" />
+              <span>{localize('Agendar mensal', 'Schedule monthly', 'Agendar mensual')}</span>
             </button>
           )}
 

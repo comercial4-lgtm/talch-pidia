@@ -1554,7 +1554,7 @@
         },
         "events": {
           "type": "array",
-          "description": "Subscribed webhook event names (1 to 5 items: proposal_approved, order_converted, revision_requested)."
+          "description": "Subscribed webhook event names (1 to 5 items: proposal_approved, order_converted, revision_requested, blend_restock_alert, seasonal_alert_triggered)."
         },
         "enabled": {
           "type": "boolean",
@@ -1648,7 +1648,7 @@
         },
         "event": {
           "type": "string",
-          "enum": ["proposal_approved", "order_converted", "revision_requested", "test_ping"],
+          "enum": ["proposal_approved", "order_converted", "revision_requested", "blend_restock_alert", "seasonal_alert_triggered", "test_ping"],
           "description": "Event type dispatched."
         },
         "proposalId": {
@@ -1813,6 +1813,240 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "BlendPushRule": {
+      "title": "BlendPushRule",
+      "description": "Per-blend auto-restock and seasonal push notification rules synced across devices at /blend_push_rules/{ruleId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Deterministic document ID (uid_blendId).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "blendId": {
+          "type": "string",
+          "description": "Catalog blend identifier.",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "blendName": {
+          "type": "string",
+          "description": "Human-readable blend name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "autoRestockEnabled": {
+          "type": "boolean",
+          "description": "Whether automatic stock replenishment alerts are active for this blend."
+        },
+        "thresholdDays": {
+          "type": "number",
+          "enum": [7, 14, 21, 30],
+          "description": "Minimum stock coverage threshold in days before alerting."
+        },
+        "suggestedTins": {
+          "type": "number",
+          "description": "Suggested 250g tin quantity per reorder (1 to 24)."
+        },
+        "restockCadence": {
+          "type": "string",
+          "enum": ["critico", "semanal", "mensal"],
+          "description": "Alert notification cadence."
+        },
+        "seasonalAlertEnabled": {
+          "type": "boolean",
+          "description": "Whether seasonal push alerts are enabled for this blend."
+        },
+        "seasonalMonth": {
+          "type": "string",
+          "enum": [
+            "Janeiro",
+            "Fevereiro",
+            "Março",
+            "Abril",
+            "Maio",
+            "Junho",
+            "Julho",
+            "Agosto",
+            "Setembro",
+            "Outubro",
+            "Novembro",
+            "Dezembro"
+          ],
+          "description": "Canonical Portuguese seasonality month."
+        },
+        "seasonalLeadDays": {
+          "type": "number",
+          "enum": [0, 7, 14],
+          "description": "Days prior to seasonality start to trigger alert."
+        },
+        "fcmTopic": {
+          "type": "string",
+          "enum": ["seasonal_stock_restock", "new_blend_launches"],
+          "description": "FCM topic assigned to this blend alert."
+        },
+        "webhookAlertEnabled": {
+          "type": "boolean",
+          "description": "Whether triggering this blend alert also dispatches configured supplier webhooks."
+        },
+        "lastWebhookAt": {
+          "type": "string",
+          "description": "ISO timestamp of the latest webhook alert dispatched for this blend.",
+          "maxLength": 40
+        },
+        "lastWebhookStatus": {
+          "type": "string",
+          "enum": ["delivered", "failed", "skipped"],
+          "description": "Outcome of the latest webhook alert dispatched for this blend."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "ownerId",
+        "blendId",
+        "blendName",
+        "autoRestockEnabled",
+        "thresholdDays",
+        "suggestedTins",
+        "restockCadence",
+        "seasonalAlertEnabled",
+        "seasonalMonth",
+        "seasonalLeadDays",
+        "fcmTopic",
+        "webhookAlertEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AutomationRun": {
+      "title": "AutomationRun",
+      "description": "Immutable execution audit log for periodic server-side restock and seasonal alert automation runs stored at /automation_runs/{runId}.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Sanitized execution run identifier matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID for authorization checks.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "triggerSource": {
+          "type": "string",
+          "enum": ["scheduled_server", "manual_ui", "api_trigger"],
+          "description": "How this automation run was triggered."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["success", "partial", "skipped", "failed"],
+          "description": "Aggregate outcome of the run."
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "Whether outbound webhooks were simulated instead of sent."
+        },
+        "evaluatedRules": {
+          "type": "number",
+          "description": "Number of blend rules and schedules evaluated."
+        },
+        "matchedRestock": {
+          "type": "number",
+          "description": "Number of restock triggers eligible in this window."
+        },
+        "matchedSeasonal": {
+          "type": "number",
+          "description": "Number of seasonal triggers eligible in this window."
+        },
+        "dispatchedCount": {
+          "type": "number",
+          "description": "Number of webhook dispatch attempts executed."
+        },
+        "deliveredCount": {
+          "type": "number",
+          "description": "Number of webhooks delivered with HTTP 2xx."
+        },
+        "failedCount": {
+          "type": "number",
+          "description": "Number of failed webhook attempts."
+        },
+        "skippedCount": {
+          "type": "number",
+          "description": "Number of eligible triggers skipped by deduplication."
+        },
+        "durationMs": {
+          "type": "number",
+          "description": "Total run duration in milliseconds."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Short human-readable run summary.",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "ownerId",
+        "triggerSource",
+        "status",
+        "dryRun",
+        "evaluatedRules",
+        "matchedRestock",
+        "matchedSeasonal",
+        "dispatchedCount",
+        "deliveredCount",
+        "failedCount",
+        "skippedCount",
+        "durationMs",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -1887,6 +2121,14 @@
     "/webhook_deliveries/{deliveryId}": {
       "schema": { "$ref": "#/entities/WebhookDeliveryLog" },
       "description": "Immutable audit trail of outbound supplier webhook delivery attempts."
+    },
+    "/blend_push_rules/{ruleId}": {
+      "schema": { "$ref": "#/entities/BlendPushRule" },
+      "description": "Owner-scoped per-blend auto-restock and seasonal push rules synced to Firestore and supplier webhooks."
+    },
+    "/automation_runs/{runId}": {
+      "schema": { "$ref": "#/entities/AutomationRun" },
+      "description": "Immutable owner-scoped execution log for periodic restock and seasonal automation runs."
     }
   }
 }

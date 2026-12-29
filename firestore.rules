@@ -692,7 +692,7 @@ service cloud.firestore {
         && data.events.size() >= 1
         && data.events.size() <= 5
         && data.events[0] is string
-        && data.events.hasOnly(['proposal_approved', 'order_converted', 'revision_requested'])
+        && data.events.hasOnly(['proposal_approved', 'order_converted', 'revision_requested', 'blend_restock_alert', 'seasonal_alert_triggered'])
         && data.enabled is bool
         && (!data.keys().hasAny(['secretHint']) || (data.secretHint is string && data.secretHint.size() <= 32))
         && (!data.keys().hasAny(['secretSource']) || data.secretSource in ['auto', 'custom'])
@@ -724,7 +724,7 @@ service cloud.firestore {
         && data.supplierName is string
         && data.supplierName.size() >= 1
         && data.supplierName.size() <= 120
-        && data.event in ['proposal_approved', 'order_converted', 'revision_requested', 'test_ping']
+        && data.event in ['proposal_approved', 'order_converted', 'revision_requested', 'blend_restock_alert', 'seasonal_alert_triggered', 'test_ping']
         && isValidId(data.proposalId)
         && data.proposalCodigo is string
         && data.proposalCodigo.size() >= 1
@@ -786,6 +786,95 @@ service cloud.firestore {
         && (!data.keys().hasAny(['nextRunDate']) || (data.nextRunDate is string && data.nextRunDate.size() <= 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidBlendPushRule(data, ruleId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'ownerId', 'blendId', 'blendName',
+          'autoRestockEnabled', 'thresholdDays', 'suggestedTins', 'restockCadence',
+          'seasonalAlertEnabled', 'seasonalMonth', 'seasonalLeadDays', 'fcmTopic',
+          'webhookAlertEnabled', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'ownerId', 'blendId', 'blendName',
+          'autoRestockEnabled', 'thresholdDays', 'suggestedTins', 'restockCadence',
+          'seasonalAlertEnabled', 'seasonalMonth', 'seasonalLeadDays', 'fcmTopic',
+          'webhookAlertEnabled', 'lastWebhookAt', 'lastWebhookStatus',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == ruleId
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.blendId)
+        && data.blendId.size() <= 80
+        && data.blendName is string
+        && data.blendName.size() >= 1
+        && data.blendName.size() <= 120
+        && data.autoRestockEnabled is bool
+        && (data.thresholdDays is int || data.thresholdDays is float)
+        && data.thresholdDays in [7, 14, 21, 30]
+        && (data.suggestedTins is int || data.suggestedTins is float)
+        && data.suggestedTins >= 1
+        && data.suggestedTins <= 24
+        && data.restockCadence in ['critico', 'semanal', 'mensal']
+        && data.seasonalAlertEnabled is bool
+        && data.seasonalMonth in [
+          'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+          'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
+        ]
+        && (data.seasonalLeadDays is int || data.seasonalLeadDays is float)
+        && data.seasonalLeadDays in [0, 7, 14]
+        && data.fcmTopic in ['seasonal_stock_restock', 'new_blend_launches']
+        && data.webhookAlertEnabled is bool
+        && (!data.keys().hasAny(['lastWebhookAt']) || (data.lastWebhookAt is string && data.lastWebhookAt.size() <= 40))
+        && (!data.keys().hasAny(['lastWebhookStatus']) || data.lastWebhookStatus in ['delivered', 'failed', 'skipped'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAutomationRun(data, runId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'ownerId', 'triggerSource', 'status', 'dryRun',
+          'evaluatedRules', 'matchedRestock', 'matchedSeasonal',
+          'dispatchedCount', 'deliveredCount', 'failedCount', 'skippedCount',
+          'durationMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'ownerId', 'triggerSource', 'status', 'dryRun',
+          'evaluatedRules', 'matchedRestock', 'matchedSeasonal',
+          'dispatchedCount', 'deliveredCount', 'failedCount', 'skippedCount',
+          'durationMs', 'summary', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == runId
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.triggerSource in ['scheduled_server', 'manual_ui', 'api_trigger']
+        && data.status in ['success', 'partial', 'skipped', 'failed']
+        && data.dryRun is bool
+        && (data.evaluatedRules is int || data.evaluatedRules is float)
+        && data.evaluatedRules >= 0 && data.evaluatedRules <= 1000
+        && (data.matchedRestock is int || data.matchedRestock is float)
+        && data.matchedRestock >= 0 && data.matchedRestock <= 1000
+        && (data.matchedSeasonal is int || data.matchedSeasonal is float)
+        && data.matchedSeasonal >= 0 && data.matchedSeasonal <= 1000
+        && (data.dispatchedCount is int || data.dispatchedCount is float)
+        && data.dispatchedCount >= 0 && data.dispatchedCount <= 1000
+        && (data.deliveredCount is int || data.deliveredCount is float)
+        && data.deliveredCount >= 0 && data.deliveredCount <= 1000
+        && (data.failedCount is int || data.failedCount is float)
+        && data.failedCount >= 0 && data.failedCount <= 1000
+        && (data.skippedCount is int || data.skippedCount is float)
+        && data.skippedCount >= 0 && data.skippedCount <= 1000
+        && (data.durationMs is int || data.durationMs is float)
+        && data.durationMs >= 0 && data.durationMs <= 300000
+        && (!data.keys().hasAny(['summary']) || (data.summary is string && data.summary.size() <= 400))
+        && data.createdAt is timestamp;
     }
 
     // =========================================================================
@@ -1623,6 +1712,76 @@ service cloud.firestore {
       allow delete: if isVerifiedSignedIn() && isValidId(scheduleId) && (
         isAdmin() || (existing().ownerId == request.auth.uid && existing().uid == request.auth.uid)
       );
+    }
+
+    // =========================================================================
+    // Collection: /blend_push_rules/{ruleId}
+    // =========================================================================
+    match /blend_push_rules/{ruleId} {
+      allow get: if isSignedIn() && isValidId(ruleId) && (
+        isAdmin() || (existing().ownerId == request.auth.uid && existing().uid == request.auth.uid)
+      );
+
+      allow list: if isAdmin() || (
+        isSignedIn()
+        && existing().ownerId == request.auth.uid
+        && existing().uid == request.auth.uid
+      );
+
+      allow create: if isVerifiedSignedIn()
+        && isValidId(ruleId)
+        && isValidBlendPushRule(incoming(), ruleId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedSignedIn()
+        && isValidId(ruleId)
+        && isValidBlendPushRule(incoming(), ruleId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().blendId == existing().blendId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().ownerId == request.auth.uid
+            && existing().uid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'blendName', 'autoRestockEnabled', 'thresholdDays', 'suggestedTins',
+              'restockCadence', 'seasonalAlertEnabled', 'seasonalMonth',
+              'seasonalLeadDays', 'fcmTopic', 'webhookAlertEnabled',
+              'lastWebhookAt', 'lastWebhookStatus', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedSignedIn() && isValidId(ruleId) && (
+        isAdmin() || (existing().ownerId == request.auth.uid && existing().uid == request.auth.uid)
+      );
+    }
+
+    // =========================================================================
+    // Collection: /automation_runs/{runId} (Immutable Automation Audit Trail)
+    // =========================================================================
+    match /automation_runs/{runId} {
+      allow get: if isVerifiedSignedIn() && isValidId(runId) && (
+        isAdmin() || (existing().ownerId == request.auth.uid && existing().uid == request.auth.uid)
+      );
+
+      allow list: if isAdmin() || (
+        isVerifiedSignedIn()
+        && existing().ownerId == request.auth.uid
+        && existing().uid == request.auth.uid
+      );
+
+      allow create: if isVerifiedSignedIn()
+        && isValidId(runId)
+        && isValidAutomationRun(incoming(), runId)
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
     }
   }
 }

@@ -51,8 +51,52 @@ export interface FcmSubscriptionState {
   statusMessage?: string | null;
 }
 
+export type FcmDigestFrequency = 'realtime' | 'daily_9am' | 'weekly_mon';
+
+export interface FcmAutomationConfig {
+  thresholdDays: 7 | 14 | 21 | 30;
+  seasonalLeadDays: 0 | 7 | 14;
+  digestFrequency: FcmDigestFrequency;
+  quietHoursEnabled: boolean;
+  quietStart: string;
+  quietEnd: string;
+}
+
+export interface FcmHistoryItem {
+  id: string;
+  title: string;
+  body: string;
+  topic: FcmTopicId;
+  type: 'launch' | 'stock_critical' | 'restock';
+  timestamp: string;
+  deliveredViaBrowser: boolean;
+}
+
+export interface FcmDiagnostics {
+  swActive: boolean;
+  swScope: string;
+  vapidConfigured: boolean;
+  permissionStatus: NotificationPermission | 'unsupported';
+  fcmSupported: boolean;
+  projectId: string;
+  messagingSenderId: string;
+  checkedAt: string;
+}
+
+export const DEFAULT_FCM_AUTOMATION_CONFIG: FcmAutomationConfig = {
+  thresholdDays: 14,
+  seasonalLeadDays: 7,
+  digestFrequency: 'realtime',
+  quietHoursEnabled: true,
+  quietStart: '21:00',
+  quietEnd: '08:00',
+};
+
 const PUSH_PREFS_KEY = 'talchapidia_push_prefs';
 const FCM_META_KEY = 'talchapidia_fcm_meta_v1';
+const FCM_CONFIG_KEY_PREFIX = 'talchapidia_fcm_config_v1_';
+const FCM_HISTORY_KEY_PREFIX = 'talchapidia_fcm_history_v1_';
+const THRESHOLD_STORAGE_PREFIX = 'talchapidia_stock_threshold_days_v1_';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
@@ -80,6 +124,209 @@ function sanitizeUid(raw?: string | null): string {
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '')
     .slice(0, 128);
+}
+
+function getScopedKey(prefix: string, uid?: string | null): string {
+  const clean = sanitizeUid(uid) || 'guest';
+  return `${prefix}${clean}`;
+}
+
+export function loadFcmAutomationConfig(uid?: string | null): FcmAutomationConfig {
+  const resolvedUid = sanitizeUid(uid) || sanitizeUid(getBridge()?.firebase?.auth?.currentUser?.uid) || 'guest';
+  let stored: Partial<FcmAutomationConfig> = {};
+  try {
+    const raw = localStorage.getItem(`${FCM_CONFIG_KEY_PREFIX}${resolvedUid}`);
+    if (raw) stored = JSON.parse(raw) || {};
+  } catch {}
+
+  let syncedThreshold: number | null = null;
+  try {
+    const tRaw = localStorage.getItem(`${THRESHOLD_STORAGE_PREFIX}${resolvedUid}`);
+    const parsed = Number(tRaw);
+    if ([7, 14, 21, 30].includes(parsed)) syncedThreshold = parsed;
+  } catch {}
+
+  const rawThreshold = syncedThreshold ?? Number(stored.thresholdDays);
+  const thresholdDays: 7 | 14 | 21 | 30 = [7, 14, 21, 30].includes(rawThreshold)
+    ? (rawThreshold as 7 | 14 | 21 | 30)
+    : DEFAULT_FCM_AUTOMATION_CONFIG.thresholdDays;
+
+  const rawLead = Number(stored.seasonalLeadDays);
+  const seasonalLeadDays: 0 | 7 | 14 = [0, 7, 14].includes(rawLead)
+    ? (rawLead as 0 | 7 | 14)
+    : DEFAULT_FCM_AUTOMATION_CONFIG.seasonalLeadDays;
+
+  const digestFrequency: FcmDigestFrequency =
+    stored.digestFrequency === 'daily_9am' || stored.digestFrequency === 'weekly_mon'
+      ? stored.digestFrequency
+      : 'realtime';
+
+  const quietStart =
+    typeof stored.quietStart === 'string' && /^\d{2}:\d{2}$/.test(stored.quietStart)
+      ? stored.quietStart
+      : DEFAULT_FCM_AUTOMATION_CONFIG.quietStart;
+  const quietEnd =
+    typeof stored.quietEnd === 'string' && /^\d{2}:\d{2}$/.test(stored.quietEnd)
+      ? stored.quietEnd
+      : DEFAULT_FCM_AUTOMATION_CONFIG.quietEnd;
+
+  return {
+    thresholdDays,
+    seasonalLeadDays,
+    digestFrequency,
+    quietHoursEnabled:
+      typeof stored.quietHoursEnabled === 'boolean'
+        ? stored.quietHoursEnabled
+        : DEFAULT_FCM_AUTOMATION_CONFIG.quietHoursEnabled,
+    quietStart,
+    quietEnd,
+  };
+}
+
+export function saveFcmAutomationConfig(
+  uid: string | null | undefined,
+  next: Partial<FcmAutomationConfig>
+): FcmAutomationConfig {
+  const resolvedUid = sanitizeUid(uid) || sanitizeUid(getBridge()?.firebase?.auth?.currentUser?.uid) || 'guest';
+  const prev = loadFcmAutomationConfig(resolvedUid);
+  const merged: FcmAutomationConfig = {
+    thresholdDays: [7, 14, 21, 30].includes(Number(next.thresholdDays))
+      ? (Number(next.thresholdDays) as 7 | 14 | 21 | 30)
+      : prev.thresholdDays,
+    seasonalLeadDays: [0, 7, 14].includes(Number(next.seasonalLeadDays))
+      ? (Number(next.seasonalLeadDays) as 0 | 7 | 14)
+      : prev.seasonalLeadDays,
+    digestFrequency:
+      next.digestFrequency === 'realtime' ||
+      next.digestFrequency === 'daily_9am' ||
+      next.digestFrequency === 'weekly_mon'
+        ? next.digestFrequency
+        : prev.digestFrequency,
+    quietHoursEnabled:
+      typeof next.quietHoursEnabled === 'boolean'
+        ? next.quietHoursEnabled
+        : prev.quietHoursEnabled,
+    quietStart:
+      typeof next.quietStart === 'string' && /^\d{2}:\d{2}$/.test(next.quietStart)
+        ? next.quietStart
+        : prev.quietStart,
+    quietEnd:
+      typeof next.quietEnd === 'string' && /^\d{2}:\d{2}$/.test(next.quietEnd)
+        ? next.quietEnd
+        : prev.quietEnd,
+  };
+
+  try {
+    localStorage.setItem(`${FCM_CONFIG_KEY_PREFIX}${resolvedUid}`, JSON.stringify(merged));
+    if (merged.thresholdDays !== prev.thresholdDays || typeof next.thresholdDays === 'number') {
+      localStorage.setItem(`${THRESHOLD_STORAGE_PREFIX}${resolvedUid}`, String(merged.thresholdDays));
+      window.dispatchEvent(
+        new CustomEvent('talcha_threshold_changed', {
+          detail: { days: merged.thresholdDays },
+        })
+      );
+    }
+    window.dispatchEvent(
+      new CustomEvent('talcha_fcm_config_updated', { detail: merged })
+    );
+  } catch {}
+
+  return merged;
+}
+
+export function loadFcmHistory(uid?: string | null): FcmHistoryItem[] {
+  const key = getScopedKey(
+    FCM_HISTORY_KEY_PREFIX,
+    uid || getBridge()?.firebase?.auth?.currentUser?.uid
+  );
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 15) : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendFcmHistory(item: Omit<FcmHistoryItem, 'id' | 'timestamp'>, uid?: string | null) {
+  const resolvedUid = sanitizeUid(uid) || sanitizeUid(getBridge()?.firebase?.auth?.currentUser?.uid) || 'guest';
+  const key = `${FCM_HISTORY_KEY_PREFIX}${resolvedUid}`;
+  const entry: FcmHistoryItem = {
+    ...item,
+    id: `fcm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: new Date().toISOString(),
+  };
+  try {
+    const existing = loadFcmHistory(resolvedUid);
+    const updated = [entry, ...existing].slice(0, 15);
+    localStorage.setItem(key, JSON.stringify(updated));
+    window.dispatchEvent(
+      new CustomEvent('talcha_fcm_history_updated', { detail: updated })
+    );
+  } catch {}
+}
+
+export function clearFcmHistory(uid?: string | null) {
+  const resolvedUid = sanitizeUid(uid) || sanitizeUid(getBridge()?.firebase?.auth?.currentUser?.uid) || 'guest';
+  try {
+    localStorage.removeItem(`${FCM_HISTORY_KEY_PREFIX}${resolvedUid}`);
+    window.dispatchEvent(
+      new CustomEvent('talcha_fcm_history_updated', { detail: [] })
+    );
+  } catch {}
+}
+
+export async function getFcmDiagnostics(): Promise<FcmDiagnostics> {
+  const permissionStatus: NotificationPermission | 'unsupported' =
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission
+      : 'unsupported';
+
+  let swActive = false;
+  let swScope = '';
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration('/');
+      if (reg && (reg.active || reg.waiting || reg.installing)) {
+        swActive = Boolean(reg.active);
+        swScope = reg.scope || '/';
+      }
+    } catch {}
+  }
+
+  let vapidConfigured = Boolean(
+    typeof import.meta !== 'undefined' &&
+      String((import.meta as any).env?.VITE_FIREBASE_VAPID_KEY || '').trim()
+  );
+  let projectId = firebaseConfig.projectId || 'gen-lang-client-0463531550';
+  let messagingSenderId = firebaseConfig.messagingSenderId || '319883251550';
+  try {
+    const res = await fetch('/api/config/public-fcm');
+    if (res.ok) {
+      const data = await res.json();
+      if (typeof data?.hasVapidKey === 'boolean') {
+        vapidConfigured = vapidConfigured || data.hasVapidKey;
+      }
+      if (typeof data?.projectId === 'string' && data.projectId) projectId = data.projectId;
+      if (typeof data?.messagingSenderId === 'string' && data.messagingSenderId) {
+        messagingSenderId = data.messagingSenderId;
+      }
+    }
+  } catch {}
+
+  const fcmSupported = await isFcmBrowserSupported().catch(() => false);
+
+  return {
+    swActive,
+    swScope,
+    vapidConfigured,
+    permissionStatus,
+    fcmSupported,
+    projectId,
+    messagingSenderId,
+    checkedAt: new Date().toISOString(),
+  };
 }
 
 export function buildSubscribedTopics(prefs: {
@@ -261,19 +508,30 @@ async function getFcmMessagingInstance(): Promise<Messaging | null> {
   }
 }
 
-function dispatchIncomingPush(payload: {
-  title: string;
-  body: string;
-  type: 'launch' | 'stock_critical' | 'restock';
-  blendId?: string;
-  blendName?: string;
-  actionUrl?: string;
-  topic?: string;
-}) {
+function dispatchIncomingPush(
+  payload: {
+    title: string;
+    body: string;
+    type: 'launch' | 'stock_critical' | 'restock';
+    blendId?: string;
+    blendName?: string;
+    actionUrl?: string;
+    topic?: string;
+  },
+  options?: { forceLog?: boolean; uid?: string | null }
+) {
   const current = readLocalFcmState();
-  if (!current.enabled) return;
-  if (payload.topic === 'seasonal_stock_restock' && !current.seasonalStockAlerts) return;
-  if (payload.topic === 'new_blend_launches' && !current.newBlendLaunches) return;
+  const resolvedTopic: FcmTopicId =
+    payload.topic === 'new_blend_launches' || payload.topic === 'monthly_reorder'
+      ? payload.topic
+      : 'seasonal_stock_restock';
+
+  if (!options?.forceLog) {
+    if (!current.enabled) return;
+    if (resolvedTopic === 'seasonal_stock_restock' && !current.seasonalStockAlerts) return;
+    if (resolvedTopic === 'new_blend_launches' && !current.newBlendLaunches) return;
+    if (resolvedTopic === 'monthly_reorder' && !current.monthlyReorder) return;
+  }
 
   const notifSvc = getBridge()?.notifications;
   if (notifSvc?.addAlertToHistory) {
@@ -290,23 +548,25 @@ function dispatchIncomingPush(payload: {
     } catch {}
   }
 
-  if (
+  const canShowBrowser =
     typeof window !== 'undefined' &&
     'Notification' in window &&
-    Notification.permission === 'granted'
-  ) {
+    Notification.permission === 'granted' &&
+    (options?.forceLog || current.enabled);
+
+  if (canShowBrowser) {
     if (notifSvc?.showNotification) {
       notifSvc
         .showNotification(payload.title, {
           body: payload.body,
-          icon: '/icon.svg',
-          badge: '/icon.svg',
+          icon: '/icon-192.png',
+          badge: '/icon-192.png',
           tag: `talcha-fcm-${Date.now()}`,
           data: {
             url: payload.actionUrl || '/?mode=catalogo',
             type: payload.type,
             blendId: payload.blendId,
-            topic: payload.topic,
+            topic: resolvedTopic,
           },
         })
         .catch(() => {});
@@ -316,10 +576,10 @@ function dispatchIncomingPush(payload: {
           reg
             .showNotification(payload.title, {
               body: payload.body,
-              icon: '/icon.svg',
-              badge: '/icon.svg',
+              icon: '/icon-192.png',
+              badge: '/icon-192.png',
               tag: `talcha-fcm-${Date.now()}`,
-              data: { url: payload.actionUrl || '/?mode=catalogo' },
+              data: { url: payload.actionUrl || '/?mode=catalogo', topic: resolvedTopic },
             })
             .catch(() => {});
         }
@@ -327,8 +587,19 @@ function dispatchIncomingPush(payload: {
     }
   }
 
+  appendFcmHistory(
+    {
+      title: payload.title,
+      body: payload.body,
+      topic: resolvedTopic,
+      type: payload.type,
+      deliveredViaBrowser: canShowBrowser,
+    },
+    options?.uid
+  );
+
   try {
-    window.dispatchEvent(new CustomEvent('talcha_fcm_message', { detail: payload }));
+    window.dispatchEvent(new CustomEvent('talcha_fcm_message', { detail: { ...payload, topic: resolvedTopic } }));
   } catch {}
 }
 
@@ -516,27 +787,37 @@ function resolveActiveAuthUser(explicitUid?: string | null): {
 
 async function syncPushSubscriptionToFirestore(
   state: FcmSubscriptionState,
-  explicitUid?: string | null
+  explicitUid?: string | null,
+  options?: { clearToken?: boolean }
 ): Promise<boolean> {
   const authUser = resolveActiveAuthUser(explicitUid);
   if (!authUser?.uid) return false;
 
-  // Always record non-secret topic opt-in audit in backend
+  // Always record non-secret topic opt-in audit in backend (authenticated)
   try {
-    await fetch('/api/notifications/subscriptions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        uid: authUser.uid,
-        enabled: state.enabled,
-        seasonalStockAlerts: state.seasonalStockAlerts,
-        newBlendLaunches: state.newBlendLaunches,
-        monthlyReorder: state.monthlyReorder,
-        topics: state.topics,
-        permissionStatus: state.permissionStatus,
-        hasFcmToken: Boolean(state.fcmToken),
-      }),
-    });
+    const liveUser = getBridge()?.firebase?.auth?.currentUser;
+    const idToken =
+      liveUser && typeof liveUser.getIdToken === 'function'
+        ? await liveUser.getIdToken().catch(() => null)
+        : null;
+    if (idToken) {
+      await fetch('/api/notifications/subscriptions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          enabled: state.enabled,
+          seasonalStockAlerts: state.seasonalStockAlerts,
+          newBlendLaunches: state.newBlendLaunches,
+          monthlyReorder: state.monthlyReorder,
+          topics: state.topics,
+          permissionStatus: state.permissionStatus,
+          hasFcmToken: Boolean(state.fcmToken),
+        }),
+      });
+    }
   } catch {}
 
   if (!authUser.emailVerified) return false;
@@ -561,7 +842,9 @@ async function syncPushSubscriptionToFirestore(
     updatedAt: fb?.serverTimestamp ? fb.serverTimestamp() : fsServerTimestamp(),
   };
 
-  if (state.fcmToken) {
+  if (options?.clearToken) {
+    docData.fcmToken = '';
+  } else if (state.fcmToken) {
     docData.fcmToken = state.fcmToken.slice(0, 512);
   }
 
@@ -911,38 +1194,126 @@ export async function updateFcmTopicPreferences(
   return nextState;
 }
 
-export async function triggerFcmPreviewNotification(
-  kind: 'seasonal_restock' | 'new_blend'
-): Promise<boolean> {
-  const current = readLocalFcmState();
-  if (current.permissionStatus !== 'granted') {
-    const enabledState = await enableFcmPushAlerts();
-    if (enabledState.permissionStatus !== 'granted') return false;
+export async function refreshFcmToken(
+  explicitUid?: string | null
+): Promise<FcmSubscriptionState> {
+  const prev = readLocalFcmState();
+  const swReg = await getActiveServiceWorkerRegistration();
+  const messaging = await getFcmMessagingInstance();
+  let fcmToken = prev.fcmToken;
+  let tokenStatus: FcmTokenStatus = prev.tokenStatus;
+  let statusMessage: string | null = null;
+
+  if (prev.permissionStatus !== 'granted') {
+    statusMessage = 'Permissão de notificação pendente no navegador.';
+  } else if (!messaging || !swReg) {
+    tokenStatus = 'sw_ready_no_vapid';
+    statusMessage = 'Service Worker registrado; aguardando suporte FCM do navegador.';
+  } else {
+    const vapidKey = await resolvePublicVapidKey();
+    try {
+      const tokenResult = await getToken(
+        messaging,
+        vapidKey
+          ? { vapidKey, serviceWorkerRegistration: swReg }
+          : { serviceWorkerRegistration: swReg }
+      );
+      if (tokenResult) {
+        fcmToken = tokenResult;
+        tokenStatus = 'active';
+        statusMessage = 'Token FCM renovado com sucesso.';
+      }
+    } catch {
+      tokenStatus = fcmToken ? 'active' : 'sw_ready_no_vapid';
+      statusMessage = !vapidKey
+        ? 'Canal Service Worker ativo. Configure VITE_FIREBASE_VAPID_KEY para emitir token Web Push externo.'
+        : 'Não foi possível renovar o token neste ambiente.';
+    }
   }
 
+  const nextState: FcmSubscriptionState = {
+    ...prev,
+    fcmToken,
+    tokenStatus,
+    statusMessage,
+    lastSyncedAt: new Date().toISOString(),
+  };
+  const synced = await syncPushSubscriptionToFirestore(nextState, explicitUid);
+  nextState.syncedToCloud = synced;
+  persistLocalFcmState(nextState);
+  return nextState;
+}
+
+export async function revokeFcmToken(
+  explicitUid?: string | null
+): Promise<FcmSubscriptionState> {
+  const prev = readLocalFcmState();
+  try {
+    const messaging = await getFcmMessagingInstance();
+    if (messaging) await deleteToken(messaging);
+  } catch {}
+  const nextState: FcmSubscriptionState = {
+    ...prev,
+    enabled: false,
+    fcmToken: '',
+    tokenStatus: prev.permissionStatus === 'denied' ? 'permission_denied' : 'disabled',
+    topics: [],
+    statusMessage: 'Token FCM revogado neste dispositivo.',
+    lastSyncedAt: new Date().toISOString(),
+  };
+  const synced = await syncPushSubscriptionToFirestore(nextState, explicitUid, {
+    clearToken: true,
+  });
+  nextState.syncedToCloud = synced;
+  persistLocalFcmState(nextState);
+  return nextState;
+}
+
+export async function triggerFcmPreviewNotification(
+  kind: 'seasonal_restock' | 'new_blend' | 'monthly_reorder',
+  uid?: string | null
+): Promise<boolean> {
+  const current = readLocalFcmState();
+  let permissionOk = current.permissionStatus === 'granted';
+  if (!permissionOk && current.permissionStatus === 'default') {
+    const enabledState = await enableFcmPushAlerts({ uid });
+    permissionOk = enabledState.permissionStatus === 'granted';
+  }
+
+  const cfg = loadFcmAutomationConfig(uid);
   const payload =
     kind === 'seasonal_restock'
       ? {
-          title: '📦 Reposição Sazonal: White Tea Silver Needle & Doce Amêndoa',
-          body: 'Novo lote sazonal homologado chegou ao CD São Paulo. Reserve cotas B2B antes da virada da safra.',
-          type: 'restock' as const,
+          title: 'Reposição Crítica: Doce Amêndoa & Earl Grey',
+          body: `Estoque projetado abaixo de ${cfg.thresholdDays} dias. Novo lote homologado disponível no CD São Paulo.`,
+          type: 'stock_critical' as const,
           blendId: 'doce-amendoa',
           blendName: 'Doce Amêndoa',
-          actionUrl: '/?mode=catalogo',
+          actionUrl: '/?mode=dashboard',
           topic: 'seasonal_stock_restock',
         }
+      : kind === 'monthly_reorder'
+      ? {
+          title: 'Lembrete de Reposição Mensal Agendada',
+          body: `Seu ciclo mensal de reposição automática vence em breve. Revise as latas sugeridas conforme o consumo do salão.`,
+          type: 'restock' as const,
+          blendId: 'earl-grey',
+          blendName: 'Cream Earl Grey',
+          actionUrl: '/?mode=dashboard',
+          topic: 'monthly_reorder',
+        }
       : {
-          title: '🍵 Novo Lançamento de Blend: Matcha Cerimonial Uji',
-          body: 'Blend sazonal exclusivo de Kyoto recém-lançado no catálogo B2B com margem superior a 750%.',
+          title: 'Novo Lançamento Sazonal: Cherry Rose',
+          body: `Safra sazonal liberada para cartas B2B (${cfg.seasonalLeadDays === 0 ? 'disponível hoje' : `aviso de ${cfg.seasonalLeadDays} dias antes`}).`,
           type: 'launch' as const,
-          blendId: 'matcha-uji',
-          blendName: 'Matcha Cerimonial Uji',
+          blendId: 'cherry-rose',
+          blendName: 'Cherry Rose',
           actionUrl: '/?mode=catalogo',
           topic: 'new_blend_launches',
         };
 
-  dispatchIncomingPush(payload);
-  return true;
+  dispatchIncomingPush(payload, { forceLog: true, uid });
+  return permissionOk;
 }
 
 const talchaFcmApi = {
@@ -953,6 +1324,13 @@ const talchaFcmApi = {
   dispatchScheduledSeasonalPush,
   ensureFcmForegroundListener,
   buildSubscribedTopics,
+  loadFcmAutomationConfig,
+  saveFcmAutomationConfig,
+  loadFcmHistory,
+  clearFcmHistory,
+  getFcmDiagnostics,
+  refreshFcmToken,
+  revokeFcmToken,
 };
 
 if (typeof globalThis !== 'undefined') {
